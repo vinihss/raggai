@@ -2,6 +2,7 @@ import { listVersions, addSnapshot, resetToSnapshot } from "./src/config/version
 import { resolveContext, getVectorDir, getGraphFile, loadDomainsRegistry, ensureDomain } from "./src/config/raggai-paths.ts";
 import * as fs from "fs";
 import * as path from "path";
+import * as crypto from "crypto";
 import * as lancedb from "@lancedb/lancedb";
 
 let containerCache = new Map<string, Promise<any>>();
@@ -201,6 +202,26 @@ const server = Bun.serve({
         const mergedVector = results.flatMap(r => r.vector).sort((a,b)=>b.score-a.score).slice(0, limit);
         const mergedGraph = results.flatMap(r => r.graph);
         return Response.json({ vector: mergedVector, graph: mergedGraph, byDomain: results }, { headers });
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/memorize") {
+        const body = await req.json().catch(() => ({}));
+        const rawText = typeof body.rawText === "string" ? body.rawText : (typeof body.text === "string" ? body.text : "");
+        if (!rawText || !rawText.trim()) return Response.json({ error: "rawText (or text) required" }, { status: 400, headers });
+        const d = body.domain || domainParam || ctx.activeDomain || "global";
+        ensureDomain(d, d === "global" ? "global" : "custom");
+        const c = await getContainer(d);
+        const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : crypto.randomUUID();
+        const meta = { type: body.type || "general", path: body.path || "none", ...(typeof body.meta === "object" && body.meta ? body.meta : {}) };
+        const embedding = await c.embeddingPort.generate(rawText);
+        await c.vectorPort.save({ id, text: rawText, embedding, meta });
+        let fact: any = null;
+        if (body.entity && body.relation && body.target) {
+          fact = { subject: String(body.entity), predicate: String(body.relation), object: String(body.target), confidence: 1, method: "manual", source: meta.path };
+          c.graphPort.upsertFacts?.([fact]);
+        }
+        c.embeddingPort.flushCache?.();
+        return Response.json({ success: true, domain: d, id, stored: { type: meta.type, path: meta.path }, fact }, { headers });
       }
 
       return new Response("Not Found", { status: 404, headers });
