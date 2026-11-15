@@ -1,4 +1,0 @@
-# Auditoria
-${relatorio}
-```text
-${arvoreVisual}```
