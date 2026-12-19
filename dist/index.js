@@ -32,7 +32,1349 @@ var __toESM = (mod, isNodeMode, target) => {
   return to;
 };
 var __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports);
+var __esm = (fn, res, err) => () => {
+  if (fn)
+    try {
+      res = fn(fn = 0);
+    } catch (e) {
+      err = [e];
+    }
+  if (err)
+    throw err[0];
+  return res;
+};
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
+
+// node_modules/smol-toml/dist/error.js
+function getLineColFromPtr(string, ptr) {
+  let lines = string.slice(0, ptr).split(/\r?\n/);
+  return [lines.length, lines.pop().length + 1];
+}
+function makeCodeBlock(string, line, column) {
+  let lines = string.split(/\r?\n/);
+  let codeblock = "";
+  let numberLen = (Math.log10(line + 1) | 0) + 1;
+  for (let i = line - 1;i <= line + 1; i++) {
+    let l = lines[i - 1];
+    if (!l)
+      continue;
+    codeblock += i.toString().padEnd(numberLen, " ");
+    codeblock += ":  ";
+    codeblock += l;
+    codeblock += `
+`;
+    if (i === line) {
+      codeblock += " ".repeat(numberLen + column + 2);
+      codeblock += `^
+`;
+    }
+  }
+  return codeblock;
+}
+var TomlError;
+var init_error = __esm(() => {
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+  TomlError = class TomlError extends Error {
+    line;
+    column;
+    codeblock;
+    constructor(message, options) {
+      const [line, column] = getLineColFromPtr(options.toml, options.ptr);
+      const codeblock = makeCodeBlock(options.toml, line, column);
+      super(`Invalid TOML document: ${message}
+
+${codeblock}`, options);
+      this.line = line;
+      this.column = column;
+      this.codeblock = codeblock;
+    }
+    static x(message, ctx, ptr) {
+      throw new TomlError(message, { toml: ctx.s, ptr: ptr ?? ctx.p });
+    }
+  };
+});
+
+// node_modules/smol-toml/dist/primitive.js
+function parseString(ctx) {
+  let startPtr = ctx.p;
+  let c = ctx.s.charCodeAt(ctx.p++);
+  let first = c;
+  let isLiteral = c === 39;
+  let isMultiline = c === ctx.s.charCodeAt(ctx.p) && c === ctx.s.charCodeAt(ctx.p + 1);
+  if (isMultiline) {
+    if ((c = ctx.s.charCodeAt(ctx.p += 2)) === 10)
+      ctx.p++;
+    else if (c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)
+      ctx.p += 2;
+  }
+  let parsed = "";
+  let sliceStart = ctx.p;
+  let state = 0;
+  for (;ctx.p < ctx.s.length; ctx.p++) {
+    c = ctx.s.charCodeAt(ctx.p);
+    if (isMultiline && (c === 10 || c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)) {
+      state = state && 3;
+    } else if (c < 32 && c !== 9 || c === 127) {
+      TomlError.x("control characters are not allowed in strings", ctx);
+    } else if ((!state || state === 3) && c === first && (!isMultiline || ctx.s.charCodeAt(ctx.p + 1) === first && ctx.s.charCodeAt(ctx.p + 2) === first)) {
+      if (isMultiline) {
+        if (ctx.s.charCodeAt(ctx.p + 3) === first)
+          ctx.p++;
+        if (ctx.s.charCodeAt(ctx.p + 3) === first)
+          ctx.p++;
+      }
+      if (!state) {
+        let s = ctx.s.slice(sliceStart, ctx.p);
+        parsed = parsed ? parsed + s : s;
+      }
+      ctx.p += isMultiline ? 3 : 1;
+      return parsed;
+    } else if (!state) {
+      if (!isLiteral && c === 92) {
+        parsed += ctx.s.slice(sliceStart, sliceStart = ctx.p);
+        state = 1;
+      }
+    } else if (state === 1) {
+      if (c === 120 || c === 117 || c === 85) {
+        let errPtr = ctx.p++ - 1;
+        let value = 0;
+        let len = c === 120 ? 2 : c === 117 ? 4 : 8;
+        for (let j = 0;j < len; j++, ctx.p++) {
+          let hex = ctx.s.charCodeAt(ctx.p);
+          let digit = hex >= 48 && hex <= 57 ? hex - 48 : hex >= 65 && hex <= 70 ? hex - 65 + 10 : hex >= 97 && hex <= 102 ? hex - 97 + 10 : -1;
+          if (digit < 0)
+            TomlError.x("invalid non-hex character in unicode escape", ctx);
+          value = value << 4 | digit;
+        }
+        if (value < 0 || value > 1114111 || value >= 55296 && value <= 57343) {
+          TomlError.x("invalid unicode escape", ctx, errPtr);
+        }
+        parsed += String.fromCodePoint(value);
+        sliceStart = ctx.p--;
+        state = 0;
+      } else if (isMultiline && (c === 32 || c === 9)) {
+        state = 2;
+      } else {
+        if (c === 98)
+          parsed += "\b";
+        else if (c === 116)
+          parsed += "\t";
+        else if (c === 110)
+          parsed += `
+`;
+        else if (c === 102)
+          parsed += "\f";
+        else if (c === 114)
+          parsed += "\r";
+        else if (c === 101)
+          parsed += "\x1B";
+        else if (c === 34)
+          parsed += '"';
+        else if (c === 92)
+          parsed += "\\";
+        else
+          TomlError.x("unrecognised escape sequence", ctx);
+        sliceStart = ctx.p + 1;
+        state = 0;
+      }
+    } else if (c !== 32 && c !== 9) {
+      if (state === 2)
+        TomlError.x("invalid escape: only line-ending whitespace may be escaped", ctx, sliceStart);
+      state = !isLiteral && c === 92 ? 1 : 0;
+      sliceStart = ctx.p;
+    }
+  }
+  TomlError.x("unfinished string", ctx, startPtr);
+}
+var init_primitive = __esm(() => {
+  init_error();
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+});
+
+// node_modules/smol-toml/dist/date.js
+var DATE_TIME_RE, TomlDate;
+var init_date = __esm(() => {
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+  DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})?[Tt ]?(?:(\d{2}):\d{2}(?::\d{2}(?:\.\d+)?)?)?(Z|z|[-+]\d{2}:\d{2})?$/i;
+  TomlDate = class TomlDate extends Date {
+    #hasDate = false;
+    #hasTime = false;
+    #offset = null;
+    constructor(date, fasttype, unsafeDelim) {
+      let hasDate = true;
+      let hasTime = true;
+      let offset = "Z";
+      let c;
+      if (typeof date === "string") {
+        if (fasttype)
+          prep: {
+            if (fasttype < 3) {
+              if (+date.slice(11, 13) > 23) {
+                date = "";
+                break prep;
+              }
+              if (fasttype === 2) {
+                offset = null;
+                date += "Z";
+              } else if ((c = date.charCodeAt(date.length - 1)) !== 90 && c !== 122) {
+                offset = date.slice(date.length - 6);
+              }
+              if (unsafeDelim)
+                date = date.slice(0, 10) + "T" + date.slice(11);
+            } else if (fasttype === 4) {
+              date = +date.slice(0, 2) > 23 ? "" : `0000-01-01T${date}Z`;
+            }
+            hasDate = fasttype !== 4;
+            hasTime = fasttype !== 3;
+          }
+        else {
+          let match = date.match(DATE_TIME_RE);
+          if (match) {
+            if (!match[1]) {
+              hasDate = false;
+              date = `0000-01-01T${date}`;
+            }
+            hasTime = !!match[2];
+            hasTime && date[10] === " " && (date = date.replace(" ", "T"));
+            if (match[2] && +match[2] > 23) {
+              date = "";
+            } else {
+              offset = match[3] || null;
+              if (!offset && hasTime)
+                date += "Z";
+            }
+          } else {
+            date = "";
+          }
+        }
+      }
+      super(date);
+      if (!isNaN(this.getTime())) {
+        this.#hasDate = hasDate;
+        this.#hasTime = hasTime;
+        this.#offset = offset;
+      }
+    }
+    isDateTime() {
+      return this.#hasDate && this.#hasTime;
+    }
+    isLocal() {
+      return !this.#hasDate || !this.#hasTime || !this.#offset;
+    }
+    isDate() {
+      return this.#hasDate && !this.#hasTime;
+    }
+    isTime() {
+      return this.#hasTime && !this.#hasDate;
+    }
+    isValid() {
+      return this.#hasDate || this.#hasTime;
+    }
+    toISOString() {
+      let iso = super.toISOString();
+      if (this.isDate())
+        return iso.slice(0, 10);
+      if (this.isTime())
+        return iso.slice(11, 23);
+      if (this.#offset === null)
+        return iso.slice(0, -1);
+      if (this.#offset === "Z" || this.#offset === "z")
+        return iso;
+      let offset = +this.#offset.slice(1, 3) * 60 + +this.#offset.slice(4, 6);
+      offset = this.#offset[0] === "-" ? offset : -offset;
+      let offsetDate = new Date(this.getTime() - offset * 60000);
+      return offsetDate.toISOString().slice(0, -1) + this.#offset;
+    }
+    static wrapAsOffsetDateTime(jsDate, offset = "Z") {
+      let date = new TomlDate(jsDate);
+      date.#offset = offset;
+      return date;
+    }
+    static wrapAsLocalDateTime(jsDate) {
+      let date = new TomlDate(jsDate);
+      date.#offset = null;
+      return date;
+    }
+    static wrapAsLocalDate(jsDate) {
+      let date = new TomlDate(jsDate);
+      date.#hasTime = false;
+      date.#offset = null;
+      return date;
+    }
+    static wrapAsLocalTime(jsDate) {
+      let date = new TomlDate(jsDate);
+      date.#hasDate = false;
+      date.#offset = null;
+      return date;
+    }
+  };
+});
+
+// node_modules/smol-toml/dist/extract.js
+function isDigit(char, base = 10) {
+  return base === 16 ? char > 47 && char < 58 || char > 64 && char < 71 || char > 96 && char < 103 : char > 47 && char < 48 + base;
+}
+function isEndOfValue(char, delim) {
+  return char === 32 || char === 9 || char === 10 || char === 13 || delim && (char === delim || char === 44) || char === 35;
+}
+function extractValue(ctx, end) {
+  let errPtr = ctx.p;
+  let c = ctx.s.charCodeAt(ctx.p);
+  if (c === 91 || c === 123) {
+    ctx.d-- || TomlError.x("document contains excessively nested structures. aborting.", ctx);
+    let value = c === 91 ? parseArray(ctx) : parseInlineTable(ctx);
+    ctx.d++;
+    return value;
+  }
+  if (c === 34 || c === 39) {
+    return parseString(ctx);
+  }
+  if (c === 116) {
+    if (ctx.s.charCodeAt(++ctx.p) !== 114 || ctx.s.charCodeAt(++ctx.p) !== 117 || ctx.s.charCodeAt(++ctx.p) !== 101)
+      TomlError.x("invalid value", ctx, errPtr);
+    return ctx.p++, true;
+  }
+  if (c === 102) {
+    if (ctx.s.charCodeAt(++ctx.p) !== 97 || ctx.s.charCodeAt(++ctx.p) !== 108 || ctx.s.charCodeAt(++ctx.p) !== 115 || ctx.s.charCodeAt(++ctx.p) !== 101)
+      TomlError.x("invalid value", ctx, errPtr);
+    return ctx.p++, false;
+  }
+  if (c === 43 || c === 45) {
+    return parseNumber(ctx, ctx.p, ctx.s.charCodeAt(++ctx.p), 44 - c, end);
+  }
+  if (ctx.s.charCodeAt(ctx.p + 4) === 45 && ctx.s.charCodeAt(ctx.p + 7) === 45) {
+    return parseDate(ctx, c, end);
+  }
+  if (ctx.s.charCodeAt(ctx.p + 2) === 58) {
+    return parseTime(ctx, c, end);
+  }
+  return parseNumber(ctx, ctx.p, c, 0, end);
+}
+function parseNumber(ctx, startPtr, startChr, sign, endChr) {
+  let c = startChr;
+  let state = 0;
+  let hasUnderscores = false;
+  if (c === 105) {
+    if (ctx.s.charCodeAt(++ctx.p) !== 110 || ctx.s.charCodeAt(++ctx.p) !== 102)
+      TomlError.x("invalid value", ctx, startPtr);
+    return ctx.p++, (sign || 1) / 0;
+  }
+  if (c === 110) {
+    if (ctx.s.charCodeAt(++ctx.p) !== 97 || ctx.s.charCodeAt(++ctx.p) !== 110)
+      TomlError.x("invalid value", ctx, startPtr);
+    return ctx.p++, NaN;
+  }
+  if (c === 48) {
+    if (++ctx.p >= ctx.s.length || isEndOfValue(c = ctx.s.charCodeAt(ctx.p), endChr))
+      return ctx.bi === true ? 0n : 0;
+    if (!sign) {
+      if (c === 120)
+        return parseIntegerBaseN(ctx, startPtr, 16, endChr);
+      else if (c === 98)
+        return parseIntegerBaseN(ctx, startPtr, 2, endChr);
+      else if (c === 111)
+        return parseIntegerBaseN(ctx, startPtr, 8, endChr);
+    }
+    if (c === 46)
+      state = 2;
+    else if (c === 101 || c === 69)
+      state = 4;
+    else
+      TomlError.x("illegal leading zero", ctx, startPtr);
+  } else if (!isDigit(c))
+    TomlError.x("invalid value", ctx, startPtr);
+  while (++ctx.p < ctx.s.length && (c = ctx.s.charCodeAt(ctx.p), !isEndOfValue(c, endChr))) {
+    if (!state)
+      state = 1;
+    if (c === 95) {
+      if (!(state & 1))
+        TomlError.x("illegal underscore", ctx);
+      state += 11;
+      hasUnderscores = true;
+    } else if (state === 1 && c === 46)
+      state = 2;
+    else if ((state === 1 || state === 3) && (c === 101 || c === 69))
+      state = 4;
+    else if (state === 4 && (c === 43 || c === 45)) {
+      state = 6;
+    } else if (!isDigit(c))
+      TomlError.x(`illegal character in numeric literal`, ctx);
+    else if (state > 9)
+      state -= 11;
+    else if (!(state & 1))
+      state++;
+  }
+  if (!state) {
+    let val = (startChr - 48) * (sign || 1);
+    return ctx.bi === true ? BigInt(val) : val;
+  }
+  if (!(state & 1))
+    TomlError.x("unfinished numeric value", ctx, startPtr);
+  let str = ctx.s.slice(startPtr, ctx.p);
+  if (hasUnderscores)
+    str = str.replaceAll("_", "");
+  return state > 1 ? parseFloat(str) : parseInteger(ctx, str, 10, startPtr);
+}
+function parseIntegerBaseN(ctx, startPtr, base, endChr) {
+  let c, underscore = 1;
+  while (++ctx.p < ctx.s.length && (c = ctx.s.charCodeAt(ctx.p), !isEndOfValue(c, endChr))) {
+    if (c === 95) {
+      if (underscore & 1)
+        TomlError.x("illegal underscore", ctx);
+      underscore = 3;
+    } else if (!isDigit(c, base))
+      TomlError.x(`illegal character in numeric literal`, ctx);
+    else if (underscore & 1)
+      underscore--;
+  }
+  if (underscore & 1)
+    TomlError.x("unfinished numeric value", ctx);
+  let str = ctx.s.slice(startPtr + 2, ctx.p);
+  if (underscore)
+    str = str.replaceAll("_", "");
+  return parseInteger(ctx, str, base, startPtr);
+}
+function parseInteger(ctx, str, base, startPtr) {
+  if (ctx.bi !== true)
+    int: {
+      let val = parseInt(str, base);
+      if (!Number.isSafeInteger(val)) {
+        if (ctx.bi)
+          break int;
+        TomlError.x("integer value cannot be represented losslessly", ctx, startPtr);
+      }
+      return val;
+    }
+  return base === 10 ? BigInt(str) : BigInt((base === 2 ? "0b" : base === 8 ? "0o" : "0x") + str);
+}
+function parseDate(ctx, c, endChr) {
+  let startPtr = ctx.p++, unsafeSeparator;
+  if (!isDigit(c) || !isDigit(ctx.s.charCodeAt(ctx.p++)) || !isDigit(ctx.s.charCodeAt(ctx.p++)) || !isDigit(ctx.s.charCodeAt(ctx.p++))) {
+    return parseNumber(ctx, ctx.p = startPtr, c, 0, endChr);
+  }
+  ctx.p += 5;
+  if (!isDigit(ctx.s.charCodeAt(ctx.p++)))
+    TomlError.x("invalid date-time: date part is malformed", ctx, startPtr);
+  if (ctx.p >= ctx.s.length || ((c = ctx.s.charCodeAt(ctx.p)) !== 32 || (unsafeSeparator = true, !isDigit(ctx.s.charCodeAt(ctx.p + 1)))) && c !== 84 && c !== 116) {
+    let t = ctx.s.slice(startPtr, ctx.p);
+    return readDate(ctx, t, 3, false, startPtr);
+  }
+  if (ctx.s.charCodeAt(ctx.p += 3) !== 58)
+    TomlError.x("invalid date-time: time part is malformed", ctx, startPtr);
+  if (ctx.s.charCodeAt(ctx.p += 3) === 58)
+    ctx.p += 3;
+  if (ctx.s.charCodeAt(ctx.p) === 46)
+    while (isDigit(ctx.s.charCodeAt(++ctx.p)))
+      ;
+  if (c = ctx.s.charCodeAt(ctx.p)) {
+    if (c === 90 || c === 122) {
+      let t = ctx.s.slice(startPtr, ++ctx.p);
+      return readDate(ctx, t, 1, unsafeSeparator, startPtr, "[+00:00]");
+    }
+    if (c === 43 || c === 45) {
+      let t = ctx.s.slice(startPtr, ctx.p += 6);
+      return readDate(ctx, t, 1, unsafeSeparator, startPtr, !ctx.ld && "[" + ctx.s.slice(ctx.p - 6, ctx.p) + "]");
+    }
+  }
+  let t = ctx.s.slice(startPtr, ctx.p);
+  return readDate(ctx, t, 2, unsafeSeparator, startPtr);
+}
+function parseTime(ctx, c, endChr) {
+  let start = ctx.p;
+  if (!isDigit(c) || !isDigit(ctx.s.charCodeAt(++ctx.p))) {
+    return parseNumber(ctx, --ctx.p, c, 0, endChr);
+  }
+  if (ctx.s.charCodeAt(ctx.p += 4) === 58)
+    ctx.p += 3;
+  if (ctx.s.charCodeAt(ctx.p) === 46)
+    while (isDigit(ctx.s.charCodeAt(++ctx.p)))
+      ;
+  let t = ctx.s.slice(start, ctx.p);
+  return readDate(ctx, t, 4, false, start);
+}
+function readDate(ctx, str, type, unsafeDelim, errPtr, temporalSuffix) {
+  if (ctx.ld) {
+    let date = new TomlDate(str, type, unsafeDelim);
+    if (!date.isValid())
+      TomlError.x("invalid date", ctx, errPtr);
+    return date;
+  }
+  try {
+    if (temporalSuffix)
+      str += temporalSuffix;
+    switch (type) {
+      case 1:
+        return Temporal.ZonedDateTime.from(str);
+      case 2:
+        return Temporal.PlainDateTime.from(str);
+      case 3:
+        return Temporal.PlainDate.from(str);
+      case 4:
+        return Temporal.PlainTime.from(str);
+    }
+  } catch (e) {
+    TomlError.x(e instanceof Error ? e.message : "" + e, ctx, errPtr);
+  }
+}
+var init_extract = __esm(() => {
+  init_primitive();
+  init_struct();
+  init_error();
+  init_date();
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+});
+
+// node_modules/smol-toml/dist/util.js
+function skipComment(ctx) {
+  for (;ctx.p < ctx.s.length; ctx.p++) {
+    let c = ctx.s.charCodeAt(ctx.p);
+    if (c === 10)
+      break;
+    if (c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10) {
+      ctx.p++;
+      break;
+    }
+    if (c < 32 && c !== 9 || c === 127) {
+      TomlError.x("control characters are not allowed in comments", ctx);
+    }
+  }
+}
+function skipVoid(ctx, banNewLines, banComments) {
+  let c;
+  while (ctx.p < ctx.s.length) {
+    while (ctx.p < ctx.s.length && ((c = ctx.s.charCodeAt(ctx.p)) === 32 || c === 9 || !banNewLines && (c === 10 || c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)))
+      ctx.p++;
+    if (banComments || c !== 35)
+      break;
+    skipComment(ctx);
+  }
+}
+var init_util = __esm(() => {
+  init_error();
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+});
+
+// node_modules/smol-toml/dist/struct.js
+function parseKey(ctx, end = 61) {
+  let startPtr;
+  let state = 0;
+  let parsed = [];
+  let sliceStart;
+  let c = ctx.s.charCodeAt(startPtr = ctx.p);
+  do {
+    if (c === end) {
+      if (!state)
+        TomlError.x("unexpected end of key", ctx);
+      if (state === 1)
+        parsed.push(ctx.s.slice(sliceStart, ctx.p));
+      return ctx.p++, parsed;
+    } else if (c === 46) {
+      if (!state)
+        TomlError.x("illegal empty bare key", ctx);
+      if (state === 1)
+        parsed.push(ctx.s.slice(sliceStart, ctx.p));
+      state = 0;
+    } else if (!state && (c === 34 || c === 39)) {
+      if (c === ctx.s.charCodeAt(ctx.p + 1) && c === ctx.s.charCodeAt(ctx.p + 2))
+        TomlError.x("illegal quoted key: multiline strings are not allowed", ctx);
+      parsed.push(parseString(ctx));
+      state = 2;
+      ctx.p--;
+    } else if (c === 32 || c === 9) {
+      if (state === 1) {
+        parsed.push(ctx.s.slice(sliceStart, ctx.p));
+        state = 2;
+      }
+    } else if (state === 2 || c < 48 && c !== 45 || c > 57 && c < 65 || c > 90 && c < 97 && c !== 95 || c > 122) {
+      TomlError.x("illegal character in key", ctx);
+    } else if (!state) {
+      state = 1;
+      sliceStart = ctx.p;
+    }
+  } while (c = ctx.s.charCodeAt(++ctx.p));
+  TomlError.x("incomplete key-value: cannot find end of key", ctx, startPtr);
+}
+function parseInlineTable(ctx) {
+  let startPtr = ctx.p++;
+  let res = Object.create(null);
+  let seen = new Set;
+  let c;
+  while (ctx.p < ctx.s.length) {
+    skipVoid(ctx);
+    if ((c = ctx.s.charCodeAt(ctx.p)) === 125) {
+      ctx.p++;
+      return res;
+    }
+    let k;
+    let t = res;
+    let hasOwn = false;
+    let errPtr = ctx.p;
+    let key = parseKey(ctx);
+    for (let i = 0;i < key.length; i++) {
+      if (i)
+        t = hasOwn ? t[k] : t[k] = Object.create(null);
+      k = key[i];
+      if ((hasOwn = Object.hasOwn(t, k)) && (typeof t[k] !== "object" || seen.has(t[k]))) {
+        TomlError.x("trying to redefine an already defined value", ctx, errPtr);
+      }
+      let unsafe = k === "__proto__";
+      if (ctx.uk && (unsafe || k === "constructor")) {
+        t = ctx.uk !== 1 && TomlError.x("document contains an unsafe property", ctx, errPtr);
+        break;
+      }
+      if (!hasOwn && unsafe) {
+        Object.defineProperty(t, k, { enumerable: true, configurable: true, writable: true });
+      }
+    }
+    if (hasOwn) {
+      TomlError.x("trying to redefine an already defined value", ctx, errPtr);
+    }
+    skipVoid(ctx, true, true);
+    let value = extractValue(ctx, 125);
+    if (t && typeof (t[k] = value) === "object")
+      seen.add(value);
+    skipVoid(ctx);
+    if ((c = ctx.s.charCodeAt(ctx.p++)) === 125) {
+      return res;
+    }
+    if (c !== 44)
+      TomlError.x("expected comma or end of structure", ctx, ctx.p - 1);
+  }
+  TomlError.x("unfinished table", ctx, startPtr);
+}
+function parseArray(ctx) {
+  let startPtr = ctx.p++;
+  let res = [];
+  let c;
+  while (ctx.p < ctx.s.length) {
+    skipVoid(ctx);
+    if ((c = ctx.s.charCodeAt(ctx.p)) === 93) {
+      ctx.p++;
+      return res;
+    }
+    res.push(extractValue(ctx, 93));
+    skipVoid(ctx);
+    if ((c = ctx.s.charCodeAt(ctx.p++)) === 93) {
+      return res;
+    }
+    if (c !== 44)
+      TomlError.x("expected comma or end of structure", ctx, ctx.p - 1);
+  }
+  TomlError.x("unfinished array", ctx, startPtr);
+}
+var init_struct = __esm(() => {
+  init_primitive();
+  init_extract();
+  init_util();
+  init_error();
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+});
+
+// node_modules/smol-toml/dist/parse.js
+function peekTable(ctx, key, table, meta, type) {
+  let t = table;
+  let m = meta;
+  let k;
+  let hasOwn = false;
+  let state;
+  for (let i = 0;i < key.length; i++) {
+    if (i) {
+      t = hasOwn ? t[k] : t[k] = Object.create(null);
+      m = (state = m[k]).c;
+      if (type === 0 && (state.t === 1 || state.t === 2)) {
+        return null;
+      }
+      if (state.t === 2) {
+        let l = t.length - 1;
+        t = t[l];
+        m = m[l].c;
+      }
+    }
+    k = key[i];
+    if ((hasOwn = Object.hasOwn(t, k)) && m[k]?.t === 0 && m[k]?.d) {
+      return null;
+    }
+    if (!hasOwn) {
+      let unsafe = k === "__proto__";
+      if (ctx.uk && (unsafe || k === "constructor"))
+        return false;
+      if (unsafe) {
+        Object.defineProperty(t, k, { enumerable: true, configurable: true, writable: true });
+        Object.defineProperty(m, k, { enumerable: true, configurable: true, writable: true });
+      }
+      m[k] = {
+        t: i < key.length - 1 && type === 2 ? 3 : type,
+        d: false,
+        i: 0,
+        c: Object.create(null)
+      };
+    }
+  }
+  state = m[k];
+  if (state.t !== type && !(type === 1 && state.t === 3)) {
+    return null;
+  }
+  if (type === 2) {
+    if (!state.d) {
+      state.d = true;
+      t[k] = [];
+    }
+    t[k].push(t = Object.create(null));
+    state.c[state.i++] = state = { t: 1, d: false, i: 0, c: Object.create(null) };
+  }
+  if (state.d) {
+    return null;
+  }
+  state.d = true;
+  if (type === 1) {
+    t = hasOwn ? t[k] : t[k] = Object.create(null);
+  } else if (type === 0 && hasOwn) {
+    return null;
+  }
+  return [k, t, state.c];
+}
+function validateTablePeek(ctx, peek, ptr) {
+  if (peek === null || ctx.uk === 2)
+    TomlError.x(peek === null ? "trying to redefine an already defined table or value" : "document contains an unsafe property", ctx, ptr);
+}
+function parse(toml, options = {}) {
+  let ctx = {
+    s: toml,
+    p: 0,
+    d: options.maxDepth ?? 1000,
+    bi: options.integersAsBigInt ?? false,
+    ld: options.useLegacyDate ?? true,
+    uk: options.unsafeKeyBehaviour === "throw" ? 2 : options.unsafeKeyBehaviour === "drop" ? 1 : 0
+  };
+  let res = Object.create(null);
+  let meta = Object.create(null);
+  let tmp;
+  let skipping = false;
+  let tbl = res;
+  let m = meta;
+  if (toml.charCodeAt(0) === 65279)
+    ctx.p++;
+  skipVoid(ctx);
+  while (ctx.p < toml.length) {
+    if (toml.charCodeAt(ctx.p) === 91) {
+      let isTableArray = toml.charCodeAt(++ctx.p) === 91;
+      tmp = ctx.p += +isTableArray;
+      skipping = false;
+      let k = parseKey(ctx, 93);
+      if (isTableArray) {
+        if (toml.charCodeAt(ctx.p) !== 93) {
+          TomlError.x("expected end of table array declaration", ctx);
+        }
+        ctx.p++;
+      }
+      let p = peekTable(ctx, k, res, meta, isTableArray ? 2 : 1);
+      if (!p) {
+        validateTablePeek(ctx, p, tmp);
+        skipping = true;
+      } else {
+        m = p[2];
+        tbl = p[1];
+      }
+    } else {
+      tmp = ctx.p;
+      let k = parseKey(ctx);
+      let p = peekTable(ctx, k, tbl, m, 0);
+      if (!p && !skipping)
+        validateTablePeek(ctx, p, tmp);
+      skipVoid(ctx, true, true);
+      let v = extractValue(ctx, undefined);
+      if (p && !skipping)
+        p[1][p[0]] = v;
+    }
+    skipVoid(ctx, true);
+    if (ctx.p < toml.length && (tmp = toml.charCodeAt(ctx.p)) !== 10 && (tmp !== 13 || toml.charCodeAt(ctx.p + 1) !== 10)) {
+      TomlError.x("each key-value declaration must be followed by an end-of-line", ctx);
+    }
+    skipVoid(ctx);
+  }
+  return res;
+}
+var init_parse = __esm(() => {
+  init_struct();
+  init_extract();
+  init_util();
+  init_error();
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+});
+
+// node_modules/smol-toml/dist/stringify.js
+function extendedTypeOf(obj) {
+  let type = typeof obj;
+  if (type === "object") {
+    if (Array.isArray(obj))
+      return "array";
+    if (typeof obj.getUTCDate === "function" && obj instanceof Date)
+      return "date";
+    if (globalThis.Temporal) {
+      if (obj.until) {
+        if (obj instanceof Temporal.ZonedDateTime)
+          return "temporal/tz+uc";
+        if (obj instanceof Temporal.PlainDateTime || obj instanceof Temporal.PlainDate)
+          return "temporal/uc";
+        if (obj instanceof Temporal.PlainTime || obj instanceof Temporal.Instant)
+          return "temporal";
+        if (obj instanceof Temporal.PlainYearMonth)
+          return "temporal/x";
+      } else if (obj.toPlainDate && obj instanceof Temporal.PlainMonthDay || obj.negated && obj instanceof Temporal.Duration) {
+        return "temporal/x";
+      }
+    }
+  }
+  return type;
+}
+function isArrayOfTables(obj) {
+  for (let i = 0;i < obj.length; i++) {
+    if (extendedTypeOf(obj[i]) !== "object")
+      return false;
+  }
+  return obj.length != 0;
+}
+function formatWellFormedStringUnchecked(s) {
+  return JSON.stringify(s).replaceAll("", "\\u007f");
+}
+function formatString(s) {
+  return formatWellFormedStringUnchecked(HAS_WELLFORMED ? s.toWellFormed() : s);
+}
+function formatKey(s) {
+  if (BARE_KEY.test(s))
+    return s;
+  if (HAS_WELLFORMED && !s.isWellFormed())
+    throw new RangeError("key contains illegal lone surrogates");
+  return formatWellFormedStringUnchecked(s);
+}
+function stringifyValue(val, type, depth, numberAsFloat, strictTemporal) {
+  if (depth === 0) {
+    throw new Error("Could not stringify the object: maximum object depth exceeded");
+  }
+  switch (type) {
+    case "number":
+      if (isNaN(val))
+        return "nan";
+      if (val === Infinity)
+        return "inf";
+      if (val === -Infinity)
+        return "-inf";
+      if (Number.isInteger(val) && (numberAsFloat || !Number.isSafeInteger(val)))
+        return val.toFixed(1);
+    case "bigint":
+    case "boolean":
+    case "temporal":
+      return val.toString();
+    case "string":
+      return formatString(val);
+    case "date":
+      if (isNaN(val.getTime()))
+        throw new TypeError("cannot serialize invalid date");
+      return val.toISOString();
+    case "object":
+      return stringifyInlineTable(val, depth, numberAsFloat, strictTemporal);
+    case "array":
+      return stringifyArray(val, depth, numberAsFloat, strictTemporal);
+    case "temporal/tz+uc":
+      if (strictTemporal) {
+        let tz = val.timeZoneId;
+        let tzc = tz.charCodeAt(0);
+        if (tzc !== 43 && tzc !== 45 && (tzc !== 85 && tzc !== 71 && tzc !== 90 && tzc !== 69 || tz !== "UTC" && tz !== "UCT" && tz !== "Universal" && tz !== "Zulu" && !tz.startsWith("GMT") && tz !== "Greenwich" && !tz.startsWith("Etc/"))) {
+          throw new TypeError("Temporal objects with an IANA timezone are not allowed in Temporal strict mode");
+        }
+      }
+    case "temporal/uc":
+      if (strictTemporal && val.calendarId !== "iso8601")
+        throw new TypeError("Temporal objects with a non-default calendar are not allowed in Temporal strict mode");
+      return val.toString({
+        calendarName: "never",
+        timeZoneName: "never"
+      });
+    case "temporal/x":
+      throw new TypeError("Unsupported " + val[Symbol.toStringTag]);
+  }
+}
+function stringifyInlineTable(obj, depth, numberAsFloat, strictTemporal) {
+  let keys = Object.keys(obj);
+  if (keys.length === 0)
+    return "{}";
+  let res = "{ ";
+  for (let i = 0;i < keys.length; i++) {
+    let k = keys[i];
+    if (i)
+      res += ", ";
+    res += formatKey(k) + " = " + stringifyValue(obj[k], extendedTypeOf(obj[k]), depth - 1, numberAsFloat, strictTemporal);
+  }
+  return res + " }";
+}
+function stringifyArray(array, depth, numberAsFloat, strictTemporal) {
+  if (array.length === 0)
+    return "[]";
+  let res = "[ ";
+  for (let i = 0;i < array.length; i++) {
+    if (i)
+      res += ", ";
+    if (array[i] === null || array[i] === undefined) {
+      throw new TypeError("arrays cannot contain null or undefined values");
+    }
+    res += stringifyValue(array[i], extendedTypeOf(array[i]), depth - 1, numberAsFloat, strictTemporal);
+  }
+  return res + " ]";
+}
+function stringifyArrayTable(array, key, depth, numberAsFloat, strictTemporal) {
+  if (depth === 0) {
+    throw new Error("Could not stringify the object: maximum object depth exceeded");
+  }
+  let res = "";
+  for (let i = 0;i < array.length; i++) {
+    res += `${res && `
+`}[[${key}]]
+`;
+    res += stringifyTable(0, array[i], key, depth, numberAsFloat, strictTemporal);
+  }
+  return res;
+}
+function stringifyTable(tableKey, obj, prefix, depth, numberAsFloat, strictTemporal) {
+  if (depth === 0) {
+    throw new Error("Could not stringify the object: maximum object depth exceeded");
+  }
+  let preamble = "";
+  let tables = "";
+  let keys = Object.keys(obj);
+  for (let i = 0;i < keys.length; i++) {
+    let k = keys[i];
+    if (obj[k] !== null && obj[k] !== undefined) {
+      let type = extendedTypeOf(obj[k]);
+      if (type === "symbol" || type === "function") {
+        throw new TypeError(`cannot serialize values of type '${type}'`);
+      }
+      let key = formatKey(k);
+      if (type === "array" && isArrayOfTables(obj[k])) {
+        tables += (tables && `
+`) + stringifyArrayTable(obj[k], prefix ? `${prefix}.${key}` : key, depth - 1, numberAsFloat, strictTemporal);
+      } else if (type === "object") {
+        let tblKey = prefix ? `${prefix}.${key}` : key;
+        tables += (tables && `
+`) + stringifyTable(tblKey, obj[k], tblKey, depth - 1, numberAsFloat, strictTemporal);
+      } else {
+        preamble += key;
+        preamble += " = ";
+        preamble += stringifyValue(obj[k], type, depth, numberAsFloat, strictTemporal);
+        preamble += `
+`;
+      }
+    }
+  }
+  if (tableKey && (preamble || !tables))
+    preamble = preamble ? `[${tableKey}]
+${preamble}` : `[${tableKey}]`;
+  return preamble && tables ? `${preamble}
+${tables}` : preamble || tables;
+}
+function stringify(obj, { maxDepth = 1000, numbersAsFloat = false, strictTemporal = false } = {}) {
+  if (extendedTypeOf(obj) !== "object") {
+    throw new TypeError("stringify can only be called with an object");
+  }
+  let str = stringifyTable(0, obj, "", maxDepth, numbersAsFloat, strictTemporal);
+  if (str[str.length - 1] !== `
+`)
+    return str + `
+`;
+  return str;
+}
+var BARE_KEY, HAS_WELLFORMED;
+var init_stringify = __esm(() => {
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+  BARE_KEY = /^[a-z0-9-_]+$/i;
+  HAS_WELLFORMED = !!"".isWellFormed;
+});
+
+// node_modules/smol-toml/dist/index.js
+var init_dist = __esm(() => {
+  init_parse();
+  init_stringify();
+  init_date();
+  init_error();
+  /*!
+   * Copyright (c) Squirrel Chat et al., All rights reserved.
+   * SPDX-License-Identifier: BSD-3-Clause
+   *
+   * Redistribution and use in source and binary forms, with or without
+   * modification, are permitted provided that the following conditions are met:
+   *
+   * 1. Redistributions of source code must retain the above copyright notice, this
+   *    list of conditions and the following disclaimer.
+   * 2. Redistributions in binary form must reproduce the above copyright notice,
+   *    this list of conditions and the following disclaimer in the
+   *    documentation and/or other materials provided with the distribution.
+   * 3. Neither the name of the copyright holder nor the names of its contributors
+   *    may be used to endorse or promote products derived from this software without
+   *    specific prior written permission.
+   *
+   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+   */
+});
+
+// src/config/raggai-paths.ts
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+function getRaggaiHome() {
+  const env = process.env.RAGGAI_HOME;
+  if (env && env.trim())
+    return path.resolve(env);
+  return path.join(os.homedir(), ".config", "raggai");
+}
+function getGlobalConfigPath() {
+  return path.join(getRaggaiHome(), "config.toml");
+}
+function getDomainsRegistryPath() {
+  return path.join(getRaggaiHome(), "domains.toml");
+}
+function getDomainsDir() {
+  return path.join(getRaggaiHome(), "domains");
+}
+function getCacheDir() {
+  return path.join(getRaggaiHome(), "cache");
+}
+function ensureRaggaiHome() {
+  const home = getRaggaiHome();
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(getDomainsDir(), { recursive: true });
+  fs.mkdirSync(getCacheDir(), { recursive: true });
+}
+function readTomlFile(filePath, fallback) {
+  try {
+    if (!fs.existsSync(filePath))
+      return fallback;
+    const raw = fs.readFileSync(filePath, "utf-8");
+    return parse(raw) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function writeTomlFile(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, stringify(data), "utf-8");
+}
+function loadGlobalConfig() {
+  return readTomlFile(getGlobalConfigPath(), { defaultDomain: "global", overlay: ["global"] });
+}
+function saveGlobalConfig(cfg) {
+  writeTomlFile(getGlobalConfigPath(), cfg);
+}
+function loadDomainsRegistry() {
+  const reg = readTomlFile(getDomainsRegistryPath(), { domains: {} });
+  if (!reg.domains)
+    reg.domains = {};
+  return reg;
+}
+function saveDomainsRegistry(reg) {
+  writeTomlFile(getDomainsRegistryPath(), reg);
+}
+function getDomainDir(domainName) {
+  const reg = loadDomainsRegistry();
+  const entry = reg.domains[domainName];
+  if (entry?.path)
+    return entry.path;
+  return path.join(getDomainsDir(), domainName);
+}
+function getVectorDir(domainName) {
+  return path.join(getDomainDir(domainName), "vector_store");
+}
+function getGraphFile(domainName) {
+  return path.join(getDomainDir(domainName), "graph_store.json");
+}
+function ensureDomain(domainName, type = "custom", description) {
+  ensureRaggaiHome();
+  if (!/^[a-zA-Z0-9._-]+$/.test(domainName))
+    throw new Error(`Invalid domain name: ${domainName}`);
+  const reg = loadDomainsRegistry();
+  const dir = path.join(getDomainsDir(), domainName);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(dir, "vector_store"), { recursive: true });
+  const entry = reg.domains[domainName] || {
+    name: domainName,
+    type,
+    path: dir,
+    description,
+    createdAt: new Date().toISOString()
+  };
+  entry.path = dir;
+  entry.type = type;
+  if (description)
+    entry.description = description;
+  reg.domains[domainName] = entry;
+  if (!reg.defaultDomain)
+    reg.defaultDomain = "global";
+  saveDomainsRegistry(reg);
+  return entry;
+}
+function bootstrapDefaults() {
+  ensureRaggaiHome();
+  const reg = loadDomainsRegistry();
+  if (!reg.domains["global"]) {
+    ensureDomain("global", "global", "Global/universal domain");
+  } else {
+    ensureDomain("global", "global", reg.domains["global"].description);
+  }
+  const cfg = loadGlobalConfig();
+  if (!fs.existsSync(getGlobalConfigPath()))
+    saveGlobalConfig({ defaultDomain: "global", overlay: ["global"], ...cfg });
+  if (!fs.existsSync(getDomainsRegistryPath()))
+    saveDomainsRegistry(reg);
+  return { cfg: loadGlobalConfig(), reg: loadDomainsRegistry() };
+}
+function findProjectConfig(startDir) {
+  let dir = path.resolve(startDir || process.cwd());
+  const root = path.parse(dir).root;
+  while (true) {
+    const p = path.join(dir, ".raggai", "config.toml");
+    if (fs.existsSync(p)) {
+      return { dir, config: readTomlFile(p, {}) };
+    }
+    if (dir === root)
+      break;
+    dir = path.dirname(dir);
+  }
+  return null;
+}
+function resolveContext(cwd) {
+  bootstrapDefaults();
+  const project = findProjectConfig(cwd);
+  const globalCfg = loadGlobalConfig();
+  const envDomain = process.env.RAGGAI_DOMAIN;
+  const envDomains = process.env.RAGGAI_DOMAINS?.split(",").map((s) => s.trim()).filter(Boolean);
+  const activeDomain = envDomain || project?.config.domain || globalCfg.defaultDomain || "global";
+  const overlay = envDomains && envDomains.length ? envDomains : project?.config.include || globalCfg.overlay || [activeDomain, "global"].filter((v, i, a) => a.indexOf(v) === i);
+  const excludeDirs = Array.from(new Set([...globalCfg.excludeDirs || [], ...project?.config.excludeDirs || []]));
+  const excludePatterns = Array.from(new Set([...globalCfg.excludePatterns || [], ...project?.config.excludePatterns || []]));
+  const embeddingCache = project?.config.embeddingCache ?? globalCfg.embeddingCache ?? true;
+  const searchMinScore = project?.config.searchMinScore ?? globalCfg.searchMinScore;
+  const searchLimit = project?.config.searchLimit ?? globalCfg.searchLimit;
+  const graphMinConfidence = project?.config.graphMinConfidence ?? globalCfg.graphMinConfidence;
+  return { project, globalCfg, activeDomain, overlay: Array.from(new Set(overlay)), home: getRaggaiHome(), excludeDirs, excludePatterns, embeddingCache, searchMinScore, searchLimit, graphMinConfidence };
+}
+var init_raggai_paths = __esm(() => {
+  init_dist();
+});
 
 // node_modules/obliterator/iterator.js
 var require_iterator = __commonJS(function(exports, module) {
@@ -3331,1324 +4673,101 @@ var require_graphology_cjs = __commonJS(function(exports, module) {
   module.exports = Graph;
 });
 
-// src/index.ts
-import { Plugin } from "@opencode/plugin";
-
-// src/adapters/inbound/agent-plugin/tool-exports.ts
-import * as fs7 from "fs";
-import * as path6 from "path";
-import * as crypto3 from "crypto";
-
-// src/config/raggai-paths.ts
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
-
-// node_modules/smol-toml/dist/error.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-function getLineColFromPtr(string, ptr) {
-  let lines = string.slice(0, ptr).split(/\r?\n/);
-  return [lines.length, lines.pop().length + 1];
+// src/domain/services/hybrid-orchestrator.ts
+function clamp012(n) {
+  return Math.max(0, Math.min(1, n));
 }
-function makeCodeBlock(string, line, column) {
-  let lines = string.split(/\r?\n/);
-  let codeblock = "";
-  let numberLen = (Math.log10(line + 1) | 0) + 1;
-  for (let i = line - 1;i <= line + 1; i++) {
-    let l = lines[i - 1];
-    if (!l)
-      continue;
-    codeblock += i.toString().padEnd(numberLen, " ");
-    codeblock += ":  ";
-    codeblock += l;
-    codeblock += `
-`;
-    if (i === line) {
-      codeblock += " ".repeat(numberLen + column + 2);
-      codeblock += `^
-`;
-    }
-  }
-  return codeblock;
+function rrfFuse(rankedLists, opts) {
+  const k = opts?.k ?? 60;
+  const limit = opts?.limit ?? 10;
+  const map = new Map;
+  rankedLists.forEach((list, li) => {
+    list.forEach((item, rank) => {
+      const prev = map.get(item.key) || { key: item.key, score: 0, payload: item.payload, sources: new Set };
+      prev.score += 1 / (k + rank + 1);
+      if ((item.payload?.score ?? 0) >= (prev.payload?.score ?? 0))
+        prev.payload = { ...prev.payload, ...item.payload };
+      prev.sources.add(item.payload?._source || `list${li}`);
+      map.set(item.key, prev);
+    });
+  });
+  return [...map.values()].map((v) => ({ key: v.key, score: v.score, payload: v.payload, sources: [...v.sources] })).sort((a, b) => b.score - a.score).slice(0, limit);
 }
-
-class TomlError extends Error {
-  line;
-  column;
-  codeblock;
-  constructor(message, options) {
-    const [line, column] = getLineColFromPtr(options.toml, options.ptr);
-    const codeblock = makeCodeBlock(options.toml, line, column);
-    super(`Invalid TOML document: ${message}
-
-${codeblock}`, options);
-    this.line = line;
-    this.column = column;
-    this.codeblock = codeblock;
+function extractKeywords(query, max = 4) {
+  const stop = new Set(["what", "which", "where", "when", "that", "this", "with", "from", "have", "about", "como", "para", "qual", "quais", "onde", "quando", "isso", "isto", "sobre", "uma", "um", "the", "and", "for", "are", "was", "were", "does", "did", "how"]);
+  const words = query.replace(/[^\p{L}\p{N}_./-]+/gu, " ").split(/\s+/).map((w) => w.trim()).filter((w) => w.length > 2 && !stop.has(w.toLowerCase()));
+  const uniq = [];
+  for (const w of words) {
+    if (!uniq.some((u) => u.toLowerCase() === w.toLowerCase()))
+      uniq.push(w);
   }
-  static x(message, ctx, ptr) {
-    throw new TomlError(message, { toml: ctx.s, ptr: ptr ?? ctx.p });
-  }
+  return uniq.slice(0, max);
 }
-
-// node_modules/smol-toml/dist/primitive.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-function parseString(ctx) {
-  let startPtr = ctx.p;
-  let c = ctx.s.charCodeAt(ctx.p++);
-  let first = c;
-  let isLiteral = c === 39;
-  let isMultiline = c === ctx.s.charCodeAt(ctx.p) && c === ctx.s.charCodeAt(ctx.p + 1);
-  if (isMultiline) {
-    if ((c = ctx.s.charCodeAt(ctx.p += 2)) === 10)
-      ctx.p++;
-    else if (c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)
-      ctx.p += 2;
-  }
-  let parsed = "";
-  let sliceStart = ctx.p;
-  let state = 0;
-  for (;ctx.p < ctx.s.length; ctx.p++) {
-    c = ctx.s.charCodeAt(ctx.p);
-    if (isMultiline && (c === 10 || c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)) {
-      state = state && 3;
-    } else if (c < 32 && c !== 9 || c === 127) {
-      TomlError.x("control characters are not allowed in strings", ctx);
-    } else if ((!state || state === 3) && c === first && (!isMultiline || ctx.s.charCodeAt(ctx.p + 1) === first && ctx.s.charCodeAt(ctx.p + 2) === first)) {
-      if (isMultiline) {
-        if (ctx.s.charCodeAt(ctx.p + 3) === first)
-          ctx.p++;
-        if (ctx.s.charCodeAt(ctx.p + 3) === first)
-          ctx.p++;
-      }
-      if (!state) {
-        let s = ctx.s.slice(sliceStart, ctx.p);
-        parsed = parsed ? parsed + s : s;
-      }
-      ctx.p += isMultiline ? 3 : 1;
-      return parsed;
-    } else if (!state) {
-      if (!isLiteral && c === 92) {
-        parsed += ctx.s.slice(sliceStart, sliceStart = ctx.p);
-        state = 1;
-      }
-    } else if (state === 1) {
-      if (c === 120 || c === 117 || c === 85) {
-        let errPtr = ctx.p++ - 1;
-        let value = 0;
-        let len = c === 120 ? 2 : c === 117 ? 4 : 8;
-        for (let j = 0;j < len; j++, ctx.p++) {
-          let hex = ctx.s.charCodeAt(ctx.p);
-          let digit = hex >= 48 && hex <= 57 ? hex - 48 : hex >= 65 && hex <= 70 ? hex - 65 + 10 : hex >= 97 && hex <= 102 ? hex - 97 + 10 : -1;
-          if (digit < 0)
-            TomlError.x("invalid non-hex character in unicode escape", ctx);
-          value = value << 4 | digit;
-        }
-        if (value < 0 || value > 1114111 || value >= 55296 && value <= 57343) {
-          TomlError.x("invalid unicode escape", ctx, errPtr);
-        }
-        parsed += String.fromCodePoint(value);
-        sliceStart = ctx.p--;
-        state = 0;
-      } else if (isMultiline && (c === 32 || c === 9)) {
-        state = 2;
-      } else {
-        if (c === 98)
-          parsed += "\b";
-        else if (c === 116)
-          parsed += "\t";
-        else if (c === 110)
-          parsed += `
-`;
-        else if (c === 102)
-          parsed += "\f";
-        else if (c === 114)
-          parsed += "\r";
-        else if (c === 101)
-          parsed += "\x1B";
-        else if (c === 34)
-          parsed += '"';
-        else if (c === 92)
-          parsed += "\\";
-        else
-          TomlError.x("unrecognised escape sequence", ctx);
-        sliceStart = ctx.p + 1;
-        state = 0;
-      }
-    } else if (c !== 32 && c !== 9) {
-      if (state === 2)
-        TomlError.x("invalid escape: only line-ending whitespace may be escaped", ctx, sliceStart);
-      state = !isLiteral && c === 92 ? 1 : 0;
-      sliceStart = ctx.p;
-    }
-  }
-  TomlError.x("unfinished string", ctx, startPtr);
-}
-
-// node_modules/smol-toml/dist/date.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-var DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})?[Tt ]?(?:(\d{2}):\d{2}(?::\d{2}(?:\.\d+)?)?)?(Z|z|[-+]\d{2}:\d{2})?$/i;
-
-class TomlDate extends Date {
-  #hasDate = false;
-  #hasTime = false;
-  #offset = null;
-  constructor(date, fasttype, unsafeDelim) {
-    let hasDate = true;
-    let hasTime = true;
-    let offset = "Z";
-    let c;
-    if (typeof date === "string") {
-      if (fasttype)
-        prep: {
-          if (fasttype < 3) {
-            if (+date.slice(11, 13) > 23) {
-              date = "";
-              break prep;
-            }
-            if (fasttype === 2) {
-              offset = null;
-              date += "Z";
-            } else if ((c = date.charCodeAt(date.length - 1)) !== 90 && c !== 122) {
-              offset = date.slice(date.length - 6);
-            }
-            if (unsafeDelim)
-              date = date.slice(0, 10) + "T" + date.slice(11);
-          } else if (fasttype === 4) {
-            date = +date.slice(0, 2) > 23 ? "" : `0000-01-01T${date}Z`;
-          }
-          hasDate = fasttype !== 4;
-          hasTime = fasttype !== 3;
-        }
-      else {
-        let match = date.match(DATE_TIME_RE);
-        if (match) {
-          if (!match[1]) {
-            hasDate = false;
-            date = `0000-01-01T${date}`;
-          }
-          hasTime = !!match[2];
-          hasTime && date[10] === " " && (date = date.replace(" ", "T"));
-          if (match[2] && +match[2] > 23) {
-            date = "";
-          } else {
-            offset = match[3] || null;
-            if (!offset && hasTime)
-              date += "Z";
-          }
-        } else {
-          date = "";
-        }
-      }
-    }
-    super(date);
-    if (!isNaN(this.getTime())) {
-      this.#hasDate = hasDate;
-      this.#hasTime = hasTime;
-      this.#offset = offset;
-    }
-  }
-  isDateTime() {
-    return this.#hasDate && this.#hasTime;
-  }
-  isLocal() {
-    return !this.#hasDate || !this.#hasTime || !this.#offset;
-  }
-  isDate() {
-    return this.#hasDate && !this.#hasTime;
-  }
-  isTime() {
-    return this.#hasTime && !this.#hasDate;
-  }
-  isValid() {
-    return this.#hasDate || this.#hasTime;
-  }
-  toISOString() {
-    let iso = super.toISOString();
-    if (this.isDate())
-      return iso.slice(0, 10);
-    if (this.isTime())
-      return iso.slice(11, 23);
-    if (this.#offset === null)
-      return iso.slice(0, -1);
-    if (this.#offset === "Z" || this.#offset === "z")
-      return iso;
-    let offset = +this.#offset.slice(1, 3) * 60 + +this.#offset.slice(4, 6);
-    offset = this.#offset[0] === "-" ? offset : -offset;
-    let offsetDate = new Date(this.getTime() - offset * 60000);
-    return offsetDate.toISOString().slice(0, -1) + this.#offset;
-  }
-  static wrapAsOffsetDateTime(jsDate, offset = "Z") {
-    let date = new TomlDate(jsDate);
-    date.#offset = offset;
-    return date;
-  }
-  static wrapAsLocalDateTime(jsDate) {
-    let date = new TomlDate(jsDate);
-    date.#offset = null;
-    return date;
-  }
-  static wrapAsLocalDate(jsDate) {
-    let date = new TomlDate(jsDate);
-    date.#hasTime = false;
-    date.#offset = null;
-    return date;
-  }
-  static wrapAsLocalTime(jsDate) {
-    let date = new TomlDate(jsDate);
-    date.#hasDate = false;
-    date.#offset = null;
-    return date;
-  }
-}
-
-// node_modules/smol-toml/dist/extract.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-function isDigit(char, base = 10) {
-  return base === 16 ? char > 47 && char < 58 || char > 64 && char < 71 || char > 96 && char < 103 : char > 47 && char < 48 + base;
-}
-function isEndOfValue(char, delim) {
-  return char === 32 || char === 9 || char === 10 || char === 13 || delim && (char === delim || char === 44) || char === 35;
-}
-function extractValue(ctx, end) {
-  let errPtr = ctx.p;
-  let c = ctx.s.charCodeAt(ctx.p);
-  if (c === 91 || c === 123) {
-    ctx.d-- || TomlError.x("document contains excessively nested structures. aborting.", ctx);
-    let value = c === 91 ? parseArray(ctx) : parseInlineTable(ctx);
-    ctx.d++;
-    return value;
-  }
-  if (c === 34 || c === 39) {
-    return parseString(ctx);
-  }
-  if (c === 116) {
-    if (ctx.s.charCodeAt(++ctx.p) !== 114 || ctx.s.charCodeAt(++ctx.p) !== 117 || ctx.s.charCodeAt(++ctx.p) !== 101)
-      TomlError.x("invalid value", ctx, errPtr);
-    return ctx.p++, true;
-  }
-  if (c === 102) {
-    if (ctx.s.charCodeAt(++ctx.p) !== 97 || ctx.s.charCodeAt(++ctx.p) !== 108 || ctx.s.charCodeAt(++ctx.p) !== 115 || ctx.s.charCodeAt(++ctx.p) !== 101)
-      TomlError.x("invalid value", ctx, errPtr);
-    return ctx.p++, false;
-  }
-  if (c === 43 || c === 45) {
-    return parseNumber(ctx, ctx.p, ctx.s.charCodeAt(++ctx.p), 44 - c, end);
-  }
-  if (ctx.s.charCodeAt(ctx.p + 4) === 45 && ctx.s.charCodeAt(ctx.p + 7) === 45) {
-    return parseDate(ctx, c, end);
-  }
-  if (ctx.s.charCodeAt(ctx.p + 2) === 58) {
-    return parseTime(ctx, c, end);
-  }
-  return parseNumber(ctx, ctx.p, c, 0, end);
-}
-function parseNumber(ctx, startPtr, startChr, sign, endChr) {
-  let c = startChr;
-  let state = 0;
-  let hasUnderscores = false;
-  if (c === 105) {
-    if (ctx.s.charCodeAt(++ctx.p) !== 110 || ctx.s.charCodeAt(++ctx.p) !== 102)
-      TomlError.x("invalid value", ctx, startPtr);
-    return ctx.p++, (sign || 1) / 0;
-  }
-  if (c === 110) {
-    if (ctx.s.charCodeAt(++ctx.p) !== 97 || ctx.s.charCodeAt(++ctx.p) !== 110)
-      TomlError.x("invalid value", ctx, startPtr);
-    return ctx.p++, NaN;
-  }
-  if (c === 48) {
-    if (++ctx.p >= ctx.s.length || isEndOfValue(c = ctx.s.charCodeAt(ctx.p), endChr))
-      return ctx.bi === true ? 0n : 0;
-    if (!sign) {
-      if (c === 120)
-        return parseIntegerBaseN(ctx, startPtr, 16, endChr);
-      else if (c === 98)
-        return parseIntegerBaseN(ctx, startPtr, 2, endChr);
-      else if (c === 111)
-        return parseIntegerBaseN(ctx, startPtr, 8, endChr);
-    }
-    if (c === 46)
-      state = 2;
-    else if (c === 101 || c === 69)
-      state = 4;
-    else
-      TomlError.x("illegal leading zero", ctx, startPtr);
-  } else if (!isDigit(c))
-    TomlError.x("invalid value", ctx, startPtr);
-  while (++ctx.p < ctx.s.length && (c = ctx.s.charCodeAt(ctx.p), !isEndOfValue(c, endChr))) {
-    if (!state)
-      state = 1;
-    if (c === 95) {
-      if (!(state & 1))
-        TomlError.x("illegal underscore", ctx);
-      state += 11;
-      hasUnderscores = true;
-    } else if (state === 1 && c === 46)
-      state = 2;
-    else if ((state === 1 || state === 3) && (c === 101 || c === 69))
-      state = 4;
-    else if (state === 4 && (c === 43 || c === 45)) {
-      state = 6;
-    } else if (!isDigit(c))
-      TomlError.x(`illegal character in numeric literal`, ctx);
-    else if (state > 9)
-      state -= 11;
-    else if (!(state & 1))
-      state++;
-  }
-  if (!state) {
-    let val = (startChr - 48) * (sign || 1);
-    return ctx.bi === true ? BigInt(val) : val;
-  }
-  if (!(state & 1))
-    TomlError.x("unfinished numeric value", ctx, startPtr);
-  let str = ctx.s.slice(startPtr, ctx.p);
-  if (hasUnderscores)
-    str = str.replaceAll("_", "");
-  return state > 1 ? parseFloat(str) : parseInteger(ctx, str, 10, startPtr);
-}
-function parseIntegerBaseN(ctx, startPtr, base, endChr) {
-  let c, underscore = 1;
-  while (++ctx.p < ctx.s.length && (c = ctx.s.charCodeAt(ctx.p), !isEndOfValue(c, endChr))) {
-    if (c === 95) {
-      if (underscore & 1)
-        TomlError.x("illegal underscore", ctx);
-      underscore = 3;
-    } else if (!isDigit(c, base))
-      TomlError.x(`illegal character in numeric literal`, ctx);
-    else if (underscore & 1)
-      underscore--;
-  }
-  if (underscore & 1)
-    TomlError.x("unfinished numeric value", ctx);
-  let str = ctx.s.slice(startPtr + 2, ctx.p);
-  if (underscore)
-    str = str.replaceAll("_", "");
-  return parseInteger(ctx, str, base, startPtr);
-}
-function parseInteger(ctx, str, base, startPtr) {
-  if (ctx.bi !== true)
-    int: {
-      let val = parseInt(str, base);
-      if (!Number.isSafeInteger(val)) {
-        if (ctx.bi)
-          break int;
-        TomlError.x("integer value cannot be represented losslessly", ctx, startPtr);
-      }
-      return val;
-    }
-  return base === 10 ? BigInt(str) : BigInt((base === 2 ? "0b" : base === 8 ? "0o" : "0x") + str);
-}
-function parseDate(ctx, c, endChr) {
-  let startPtr = ctx.p++, unsafeSeparator;
-  if (!isDigit(c) || !isDigit(ctx.s.charCodeAt(ctx.p++)) || !isDigit(ctx.s.charCodeAt(ctx.p++)) || !isDigit(ctx.s.charCodeAt(ctx.p++))) {
-    return parseNumber(ctx, ctx.p = startPtr, c, 0, endChr);
-  }
-  ctx.p += 5;
-  if (!isDigit(ctx.s.charCodeAt(ctx.p++)))
-    TomlError.x("invalid date-time: date part is malformed", ctx, startPtr);
-  if (ctx.p >= ctx.s.length || ((c = ctx.s.charCodeAt(ctx.p)) !== 32 || (unsafeSeparator = true, !isDigit(ctx.s.charCodeAt(ctx.p + 1)))) && c !== 84 && c !== 116) {
-    let t = ctx.s.slice(startPtr, ctx.p);
-    return readDate(ctx, t, 3, false, startPtr);
-  }
-  if (ctx.s.charCodeAt(ctx.p += 3) !== 58)
-    TomlError.x("invalid date-time: time part is malformed", ctx, startPtr);
-  if (ctx.s.charCodeAt(ctx.p += 3) === 58)
-    ctx.p += 3;
-  if (ctx.s.charCodeAt(ctx.p) === 46)
-    while (isDigit(ctx.s.charCodeAt(++ctx.p)))
-      ;
-  if (c = ctx.s.charCodeAt(ctx.p)) {
-    if (c === 90 || c === 122) {
-      let t = ctx.s.slice(startPtr, ++ctx.p);
-      return readDate(ctx, t, 1, unsafeSeparator, startPtr, "[+00:00]");
-    }
-    if (c === 43 || c === 45) {
-      let t = ctx.s.slice(startPtr, ctx.p += 6);
-      return readDate(ctx, t, 1, unsafeSeparator, startPtr, !ctx.ld && "[" + ctx.s.slice(ctx.p - 6, ctx.p) + "]");
-    }
-  }
-  let t = ctx.s.slice(startPtr, ctx.p);
-  return readDate(ctx, t, 2, unsafeSeparator, startPtr);
-}
-function parseTime(ctx, c, endChr) {
-  let start = ctx.p;
-  if (!isDigit(c) || !isDigit(ctx.s.charCodeAt(++ctx.p))) {
-    return parseNumber(ctx, --ctx.p, c, 0, endChr);
-  }
-  if (ctx.s.charCodeAt(ctx.p += 4) === 58)
-    ctx.p += 3;
-  if (ctx.s.charCodeAt(ctx.p) === 46)
-    while (isDigit(ctx.s.charCodeAt(++ctx.p)))
-      ;
-  let t = ctx.s.slice(start, ctx.p);
-  return readDate(ctx, t, 4, false, start);
-}
-function readDate(ctx, str, type, unsafeDelim, errPtr, temporalSuffix) {
-  if (ctx.ld) {
-    let date = new TomlDate(str, type, unsafeDelim);
-    if (!date.isValid())
-      TomlError.x("invalid date", ctx, errPtr);
-    return date;
-  }
-  try {
-    if (temporalSuffix)
-      str += temporalSuffix;
-    switch (type) {
-      case 1:
-        return Temporal.ZonedDateTime.from(str);
-      case 2:
-        return Temporal.PlainDateTime.from(str);
-      case 3:
-        return Temporal.PlainDate.from(str);
-      case 4:
-        return Temporal.PlainTime.from(str);
-    }
-  } catch (e) {
-    TomlError.x(e instanceof Error ? e.message : "" + e, ctx, errPtr);
-  }
-}
-
-// node_modules/smol-toml/dist/util.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-function skipComment(ctx) {
-  for (;ctx.p < ctx.s.length; ctx.p++) {
-    let c = ctx.s.charCodeAt(ctx.p);
-    if (c === 10)
-      break;
-    if (c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10) {
-      ctx.p++;
-      break;
-    }
-    if (c < 32 && c !== 9 || c === 127) {
-      TomlError.x("control characters are not allowed in comments", ctx);
-    }
-  }
-}
-function skipVoid(ctx, banNewLines, banComments) {
-  let c;
-  while (ctx.p < ctx.s.length) {
-    while (ctx.p < ctx.s.length && ((c = ctx.s.charCodeAt(ctx.p)) === 32 || c === 9 || !banNewLines && (c === 10 || c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)))
-      ctx.p++;
-    if (banComments || c !== 35)
-      break;
-    skipComment(ctx);
-  }
-}
-
-// node_modules/smol-toml/dist/struct.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-function parseKey(ctx, end = 61) {
-  let startPtr;
-  let state = 0;
-  let parsed = [];
-  let sliceStart;
-  let c = ctx.s.charCodeAt(startPtr = ctx.p);
-  do {
-    if (c === end) {
-      if (!state)
-        TomlError.x("unexpected end of key", ctx);
-      if (state === 1)
-        parsed.push(ctx.s.slice(sliceStart, ctx.p));
-      return ctx.p++, parsed;
-    } else if (c === 46) {
-      if (!state)
-        TomlError.x("illegal empty bare key", ctx);
-      if (state === 1)
-        parsed.push(ctx.s.slice(sliceStart, ctx.p));
-      state = 0;
-    } else if (!state && (c === 34 || c === 39)) {
-      if (c === ctx.s.charCodeAt(ctx.p + 1) && c === ctx.s.charCodeAt(ctx.p + 2))
-        TomlError.x("illegal quoted key: multiline strings are not allowed", ctx);
-      parsed.push(parseString(ctx));
-      state = 2;
-      ctx.p--;
-    } else if (c === 32 || c === 9) {
-      if (state === 1) {
-        parsed.push(ctx.s.slice(sliceStart, ctx.p));
-        state = 2;
-      }
-    } else if (state === 2 || c < 48 && c !== 45 || c > 57 && c < 65 || c > 90 && c < 97 && c !== 95 || c > 122) {
-      TomlError.x("illegal character in key", ctx);
-    } else if (!state) {
-      state = 1;
-      sliceStart = ctx.p;
-    }
-  } while (c = ctx.s.charCodeAt(++ctx.p));
-  TomlError.x("incomplete key-value: cannot find end of key", ctx, startPtr);
-}
-function parseInlineTable(ctx) {
-  let startPtr = ctx.p++;
-  let res = Object.create(null);
-  let seen = new Set;
-  let c;
-  while (ctx.p < ctx.s.length) {
-    skipVoid(ctx);
-    if ((c = ctx.s.charCodeAt(ctx.p)) === 125) {
-      ctx.p++;
-      return res;
-    }
-    let k;
-    let t = res;
-    let hasOwn = false;
-    let errPtr = ctx.p;
-    let key = parseKey(ctx);
-    for (let i = 0;i < key.length; i++) {
-      if (i)
-        t = hasOwn ? t[k] : t[k] = Object.create(null);
-      k = key[i];
-      if ((hasOwn = Object.hasOwn(t, k)) && (typeof t[k] !== "object" || seen.has(t[k]))) {
-        TomlError.x("trying to redefine an already defined value", ctx, errPtr);
-      }
-      let unsafe = k === "__proto__";
-      if (ctx.uk && (unsafe || k === "constructor")) {
-        t = ctx.uk !== 1 && TomlError.x("document contains an unsafe property", ctx, errPtr);
-        break;
-      }
-      if (!hasOwn && unsafe) {
-        Object.defineProperty(t, k, { enumerable: true, configurable: true, writable: true });
-      }
-    }
-    if (hasOwn) {
-      TomlError.x("trying to redefine an already defined value", ctx, errPtr);
-    }
-    skipVoid(ctx, true, true);
-    let value = extractValue(ctx, 125);
-    if (t && typeof (t[k] = value) === "object")
-      seen.add(value);
-    skipVoid(ctx);
-    if ((c = ctx.s.charCodeAt(ctx.p++)) === 125) {
-      return res;
-    }
-    if (c !== 44)
-      TomlError.x("expected comma or end of structure", ctx, ctx.p - 1);
-  }
-  TomlError.x("unfinished table", ctx, startPtr);
-}
-function parseArray(ctx) {
-  let startPtr = ctx.p++;
-  let res = [];
-  let c;
-  while (ctx.p < ctx.s.length) {
-    skipVoid(ctx);
-    if ((c = ctx.s.charCodeAt(ctx.p)) === 93) {
-      ctx.p++;
-      return res;
-    }
-    res.push(extractValue(ctx, 93));
-    skipVoid(ctx);
-    if ((c = ctx.s.charCodeAt(ctx.p++)) === 93) {
-      return res;
-    }
-    if (c !== 44)
-      TomlError.x("expected comma or end of structure", ctx, ctx.p - 1);
-  }
-  TomlError.x("unfinished array", ctx, startPtr);
-}
-
-// node_modules/smol-toml/dist/parse.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-function peekTable(ctx, key, table, meta, type) {
-  let t = table;
-  let m = meta;
-  let k;
-  let hasOwn = false;
-  let state;
-  for (let i = 0;i < key.length; i++) {
-    if (i) {
-      t = hasOwn ? t[k] : t[k] = Object.create(null);
-      m = (state = m[k]).c;
-      if (type === 0 && (state.t === 1 || state.t === 2)) {
-        return null;
-      }
-      if (state.t === 2) {
-        let l = t.length - 1;
-        t = t[l];
-        m = m[l].c;
-      }
-    }
-    k = key[i];
-    if ((hasOwn = Object.hasOwn(t, k)) && m[k]?.t === 0 && m[k]?.d) {
-      return null;
-    }
-    if (!hasOwn) {
-      let unsafe = k === "__proto__";
-      if (ctx.uk && (unsafe || k === "constructor"))
-        return false;
-      if (unsafe) {
-        Object.defineProperty(t, k, { enumerable: true, configurable: true, writable: true });
-        Object.defineProperty(m, k, { enumerable: true, configurable: true, writable: true });
-      }
-      m[k] = {
-        t: i < key.length - 1 && type === 2 ? 3 : type,
-        d: false,
-        i: 0,
-        c: Object.create(null)
+async function hybridSearchDomains(opts) {
+  const t0 = Date.now();
+  const limit = Math.max(1, opts.limit ?? 6);
+  const perDomainLimit = Math.max(limit, 4);
+  const kws = opts.keywords && opts.keywords.length ? opts.keywords : extractKeywords(opts.query, 4);
+  const perDomain = await Promise.all(opts.domains.map(async (domain) => {
+    const ports = await opts.getPorts(domain);
+    const qEmb = await ports.embeddingPort.generate(opts.query);
+    const rawHits = await ports.vectorPort.search(qEmb, perDomainLimit, { type: opts.type, minScore: opts.minScore });
+    const vectorRank = rawHits.map((h) => {
+      const score = typeof h.score === "number" ? clamp012(h.score) : 0;
+      const payload = {
+        id: h.id,
+        score,
+        relevance: `${(score * 100).toFixed(1)}%`,
+        path: h.meta?.path,
+        type: h.meta?.type,
+        text: h.meta?.text || h.id,
+        domain,
+        sources: ["vector"]
       };
-    }
-  }
-  state = m[k];
-  if (state.t !== type && !(type === 1 && state.t === 3)) {
-    return null;
-  }
-  if (type === 2) {
-    if (!state.d) {
-      state.d = true;
-      t[k] = [];
-    }
-    t[k].push(t = Object.create(null));
-    state.c[state.i++] = state = { t: 1, d: false, i: 0, c: Object.create(null) };
-  }
-  if (state.d) {
-    return null;
-  }
-  state.d = true;
-  if (type === 1) {
-    t = hasOwn ? t[k] : t[k] = Object.create(null);
-  } else if (type === 0 && hasOwn) {
-    return null;
-  }
-  return [k, t, state.c];
-}
-function validateTablePeek(ctx, peek, ptr) {
-  if (peek === null || ctx.uk === 2)
-    TomlError.x(peek === null ? "trying to redefine an already defined table or value" : "document contains an unsafe property", ctx, ptr);
-}
-function parse(toml, options = {}) {
-  let ctx = {
-    s: toml,
-    p: 0,
-    d: options.maxDepth ?? 1000,
-    bi: options.integersAsBigInt ?? false,
-    ld: options.useLegacyDate ?? true,
-    uk: options.unsafeKeyBehaviour === "throw" ? 2 : options.unsafeKeyBehaviour === "drop" ? 1 : 0
-  };
-  let res = Object.create(null);
-  let meta = Object.create(null);
-  let tmp;
-  let skipping = false;
-  let tbl = res;
-  let m = meta;
-  if (toml.charCodeAt(0) === 65279)
-    ctx.p++;
-  skipVoid(ctx);
-  while (ctx.p < toml.length) {
-    if (toml.charCodeAt(ctx.p) === 91) {
-      let isTableArray = toml.charCodeAt(++ctx.p) === 91;
-      tmp = ctx.p += +isTableArray;
-      skipping = false;
-      let k = parseKey(ctx, 93);
-      if (isTableArray) {
-        if (toml.charCodeAt(ctx.p) !== 93) {
-          TomlError.x("expected end of table array declaration", ctx);
-        }
-        ctx.p++;
-      }
-      let p = peekTable(ctx, k, res, meta, isTableArray ? 2 : 1);
-      if (!p) {
-        validateTablePeek(ctx, p, tmp);
-        skipping = true;
-      } else {
-        m = p[2];
-        tbl = p[1];
-      }
-    } else {
-      tmp = ctx.p;
-      let k = parseKey(ctx);
-      let p = peekTable(ctx, k, tbl, m, 0);
-      if (!p && !skipping)
-        validateTablePeek(ctx, p, tmp);
-      skipVoid(ctx, true, true);
-      let v = extractValue(ctx, undefined);
-      if (p && !skipping)
-        p[1][p[0]] = v;
-    }
-    skipVoid(ctx, true);
-    if (ctx.p < toml.length && (tmp = toml.charCodeAt(ctx.p)) !== 10 && (tmp !== 13 || toml.charCodeAt(ctx.p + 1) !== 10)) {
-      TomlError.x("each key-value declaration must be followed by an end-of-line", ctx);
-    }
-    skipVoid(ctx);
-  }
-  return res;
-}
-
-// node_modules/smol-toml/dist/stringify.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-var BARE_KEY = /^[a-z0-9-_]+$/i;
-var HAS_WELLFORMED = !!"".isWellFormed;
-function extendedTypeOf(obj) {
-  let type = typeof obj;
-  if (type === "object") {
-    if (Array.isArray(obj))
-      return "array";
-    if (typeof obj.getUTCDate === "function" && obj instanceof Date)
-      return "date";
-    if (globalThis.Temporal) {
-      if (obj.until) {
-        if (obj instanceof Temporal.ZonedDateTime)
-          return "temporal/tz+uc";
-        if (obj instanceof Temporal.PlainDateTime || obj instanceof Temporal.PlainDate)
-          return "temporal/uc";
-        if (obj instanceof Temporal.PlainTime || obj instanceof Temporal.Instant)
-          return "temporal";
-        if (obj instanceof Temporal.PlainYearMonth)
-          return "temporal/x";
-      } else if (obj.toPlainDate && obj instanceof Temporal.PlainMonthDay || obj.negated && obj instanceof Temporal.Duration) {
-        return "temporal/x";
-      }
-    }
-  }
-  return type;
-}
-function isArrayOfTables(obj) {
-  for (let i = 0;i < obj.length; i++) {
-    if (extendedTypeOf(obj[i]) !== "object")
-      return false;
-  }
-  return obj.length != 0;
-}
-function formatWellFormedStringUnchecked(s) {
-  return JSON.stringify(s).replaceAll("", "\\u007f");
-}
-function formatString(s) {
-  return formatWellFormedStringUnchecked(HAS_WELLFORMED ? s.toWellFormed() : s);
-}
-function formatKey(s) {
-  if (BARE_KEY.test(s))
-    return s;
-  if (HAS_WELLFORMED && !s.isWellFormed())
-    throw new RangeError("key contains illegal lone surrogates");
-  return formatWellFormedStringUnchecked(s);
-}
-function stringifyValue(val, type, depth, numberAsFloat, strictTemporal) {
-  if (depth === 0) {
-    throw new Error("Could not stringify the object: maximum object depth exceeded");
-  }
-  switch (type) {
-    case "number":
-      if (isNaN(val))
-        return "nan";
-      if (val === Infinity)
-        return "inf";
-      if (val === -Infinity)
-        return "-inf";
-      if (Number.isInteger(val) && (numberAsFloat || !Number.isSafeInteger(val)))
-        return val.toFixed(1);
-    case "bigint":
-    case "boolean":
-    case "temporal":
-      return val.toString();
-    case "string":
-      return formatString(val);
-    case "date":
-      if (isNaN(val.getTime()))
-        throw new TypeError("cannot serialize invalid date");
-      return val.toISOString();
-    case "object":
-      return stringifyInlineTable(val, depth, numberAsFloat, strictTemporal);
-    case "array":
-      return stringifyArray(val, depth, numberAsFloat, strictTemporal);
-    case "temporal/tz+uc":
-      if (strictTemporal) {
-        let tz = val.timeZoneId;
-        let tzc = tz.charCodeAt(0);
-        if (tzc !== 43 && tzc !== 45 && (tzc !== 85 && tzc !== 71 && tzc !== 90 && tzc !== 69 || tz !== "UTC" && tz !== "UCT" && tz !== "Universal" && tz !== "Zulu" && !tz.startsWith("GMT") && tz !== "Greenwich" && !tz.startsWith("Etc/"))) {
-          throw new TypeError("Temporal objects with an IANA timezone are not allowed in Temporal strict mode");
+      const key = `${domain}::${h.meta?.path || ""}::${(h.meta?.text || h.id).slice(0, 120)}`;
+      return { key, score, payload: { ...payload, _source: "vector" } };
+    });
+    const graph = [];
+    const graphRank = [];
+    for (const kw of kws) {
+      const lines = ports.graphPort.searchConnections(kw);
+      for (const line of lines) {
+        const tagged = `[${domain}] ${line}`;
+        graph.push(tagged);
+        const m = line.match(/\[([^\]]+)\]\s*->\s*\(([^)]+)\)\s*->\s*\[([^\]]+)\]/);
+        if (!m)
+          continue;
+        const confMatch = line.match(/conf=([0-9.]+)/);
+        const conf = confMatch ? Math.max(0, Math.min(1, parseFloat(confMatch[1]))) : 0.8;
+        const entities = [m[1], m[3]].map((s) => s.toLowerCase());
+        for (const v of vectorRank) {
+          const hay = `${v.payload.path || ""} ${v.payload.text || ""}`.toLowerCase();
+          const matches = entities.filter((e) => e.length > 2 && hay.includes(e)).length;
+          if (matches > 0) {
+            graphRank.push({ key: v.key, score: 0.25 + 0.2 * conf + Math.min(0.15, matches * 0.05), payload: { ...v.payload, _source: "graph" } });
+          }
         }
       }
-    case "temporal/uc":
-      if (strictTemporal && val.calendarId !== "iso8601")
-        throw new TypeError("Temporal objects with a non-default calendar are not allowed in Temporal strict mode");
-      return val.toString({
-        calendarName: "never",
-        timeZoneName: "never"
-      });
-    case "temporal/x":
-      throw new TypeError("Unsupported " + val[Symbol.toStringTag]);
-  }
-}
-function stringifyInlineTable(obj, depth, numberAsFloat, strictTemporal) {
-  let keys = Object.keys(obj);
-  if (keys.length === 0)
-    return "{}";
-  let res = "{ ";
-  for (let i = 0;i < keys.length; i++) {
-    let k = keys[i];
-    if (i)
-      res += ", ";
-    res += formatKey(k) + " = " + stringifyValue(obj[k], extendedTypeOf(obj[k]), depth - 1, numberAsFloat, strictTemporal);
-  }
-  return res + " }";
-}
-function stringifyArray(array, depth, numberAsFloat, strictTemporal) {
-  if (array.length === 0)
-    return "[]";
-  let res = "[ ";
-  for (let i = 0;i < array.length; i++) {
-    if (i)
-      res += ", ";
-    if (array[i] === null || array[i] === undefined) {
-      throw new TypeError("arrays cannot contain null or undefined values");
     }
-    res += stringifyValue(array[i], extendedTypeOf(array[i]), depth - 1, numberAsFloat, strictTemporal);
-  }
-  return res + " ]";
-}
-function stringifyArrayTable(array, key, depth, numberAsFloat, strictTemporal) {
-  if (depth === 0) {
-    throw new Error("Could not stringify the object: maximum object depth exceeded");
-  }
-  let res = "";
-  for (let i = 0;i < array.length; i++) {
-    res += `${res && `
-`}[[${key}]]
-`;
-    res += stringifyTable(0, array[i], key, depth, numberAsFloat, strictTemporal);
-  }
-  return res;
-}
-function stringifyTable(tableKey, obj, prefix, depth, numberAsFloat, strictTemporal) {
-  if (depth === 0) {
-    throw new Error("Could not stringify the object: maximum object depth exceeded");
-  }
-  let preamble = "";
-  let tables = "";
-  let keys = Object.keys(obj);
-  for (let i = 0;i < keys.length; i++) {
-    let k = keys[i];
-    if (obj[k] !== null && obj[k] !== undefined) {
-      let type = extendedTypeOf(obj[k]);
-      if (type === "symbol" || type === "function") {
-        throw new TypeError(`cannot serialize values of type '${type}'`);
-      }
-      let key = formatKey(k);
-      if (type === "array" && isArrayOfTables(obj[k])) {
-        tables += (tables && `
-`) + stringifyArrayTable(obj[k], prefix ? `${prefix}.${key}` : key, depth - 1, numberAsFloat, strictTemporal);
-      } else if (type === "object") {
-        let tblKey = prefix ? `${prefix}.${key}` : key;
-        tables += (tables && `
-`) + stringifyTable(tblKey, obj[k], tblKey, depth - 1, numberAsFloat, strictTemporal);
-      } else {
-        preamble += key;
-        preamble += " = ";
-        preamble += stringifyValue(obj[k], type, depth, numberAsFloat, strictTemporal);
-        preamble += `
-`;
-      }
+    return { domain, vectorRank, graph, graphRank };
+  }));
+  const fused = rrfFuse([
+    ...perDomain.map((d) => d.vectorRank),
+    ...perDomain.map((d) => d.graphRank)
+  ], { limit });
+  const vector = fused.length ? fused.map((f) => ({ ...f.payload, sources: (f.sources || []).filter((s) => s === "vector" || s === "graph") })) : perDomain.flatMap((d) => d.vectorRank).sort((a, b) => b.score - a.score).slice(0, limit).map((v) => v.payload);
+  const seen = new Set;
+  const graph = [];
+  for (const line of perDomain.flatMap((d) => d.graph)) {
+    if (!seen.has(line)) {
+      seen.add(line);
+      graph.push(line);
     }
   }
-  if (tableKey && (preamble || !tables))
-    preamble = preamble ? `[${tableKey}]
-${preamble}` : `[${tableKey}]`;
-  return preamble && tables ? `${preamble}
-${tables}` : preamble || tables;
-}
-function stringify(obj, { maxDepth = 1000, numbersAsFloat = false, strictTemporal = false } = {}) {
-  if (extendedTypeOf(obj) !== "object") {
-    throw new TypeError("stringify can only be called with an object");
-  }
-  let str = stringifyTable(0, obj, "", maxDepth, numbersAsFloat, strictTemporal);
-  if (str[str.length - 1] !== `
-`)
-    return str + `
-`;
-  return str;
-}
-
-// node_modules/smol-toml/dist/index.js
-/*!
- * Copyright (c) Squirrel Chat et al., All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the copyright holder nor the names of its contributors
- *    may be used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-
-// src/config/raggai-paths.ts
-function getRaggaiHome() {
-  const env = process.env.RAGGAI_HOME;
-  if (env && env.trim())
-    return path.resolve(env);
-  return path.join(os.homedir(), ".config", "raggai");
-}
-function getGlobalConfigPath() {
-  return path.join(getRaggaiHome(), "config.toml");
-}
-function getDomainsRegistryPath() {
-  return path.join(getRaggaiHome(), "domains.toml");
-}
-function getDomainsDir() {
-  return path.join(getRaggaiHome(), "domains");
-}
-function getCacheDir() {
-  return path.join(getRaggaiHome(), "cache");
-}
-function ensureRaggaiHome() {
-  const home = getRaggaiHome();
-  fs.mkdirSync(home, { recursive: true });
-  fs.mkdirSync(getDomainsDir(), { recursive: true });
-  fs.mkdirSync(getCacheDir(), { recursive: true });
-}
-function readTomlFile(filePath, fallback) {
-  try {
-    if (!fs.existsSync(filePath))
-      return fallback;
-    const raw = fs.readFileSync(filePath, "utf-8");
-    return parse(raw) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-function writeTomlFile(filePath, data) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, stringify(data), "utf-8");
-}
-function loadGlobalConfig() {
-  return readTomlFile(getGlobalConfigPath(), { defaultDomain: "global", overlay: ["global"] });
-}
-function saveGlobalConfig(cfg) {
-  writeTomlFile(getGlobalConfigPath(), cfg);
-}
-function loadDomainsRegistry() {
-  const reg = readTomlFile(getDomainsRegistryPath(), { domains: {} });
-  if (!reg.domains)
-    reg.domains = {};
-  return reg;
-}
-function saveDomainsRegistry(reg) {
-  writeTomlFile(getDomainsRegistryPath(), reg);
-}
-function getDomainDir(domainName) {
-  const reg = loadDomainsRegistry();
-  const entry = reg.domains[domainName];
-  if (entry?.path)
-    return entry.path;
-  return path.join(getDomainsDir(), domainName);
-}
-function getVectorDir(domainName) {
-  return path.join(getDomainDir(domainName), "vector_store");
-}
-function getGraphFile(domainName) {
-  return path.join(getDomainDir(domainName), "graph_store.json");
-}
-function ensureDomain(domainName, type = "custom", description) {
-  ensureRaggaiHome();
-  if (!/^[a-zA-Z0-9._-]+$/.test(domainName))
-    throw new Error(`Invalid domain name: ${domainName}`);
-  const reg = loadDomainsRegistry();
-  const dir = path.join(getDomainsDir(), domainName);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.mkdirSync(path.join(dir, "vector_store"), { recursive: true });
-  const entry = reg.domains[domainName] || {
-    name: domainName,
-    type,
-    path: dir,
-    description,
-    createdAt: new Date().toISOString()
-  };
-  entry.path = dir;
-  entry.type = type;
-  if (description)
-    entry.description = description;
-  reg.domains[domainName] = entry;
-  if (!reg.defaultDomain)
-    reg.defaultDomain = "global";
-  saveDomainsRegistry(reg);
-  return entry;
-}
-function bootstrapDefaults() {
-  ensureRaggaiHome();
-  const reg = loadDomainsRegistry();
-  if (!reg.domains["global"]) {
-    ensureDomain("global", "global", "Global/universal domain");
-  } else {
-    ensureDomain("global", "global", reg.domains["global"].description);
-  }
-  const cfg = loadGlobalConfig();
-  if (!fs.existsSync(getGlobalConfigPath()))
-    saveGlobalConfig({ defaultDomain: "global", overlay: ["global"], ...cfg });
-  if (!fs.existsSync(getDomainsRegistryPath()))
-    saveDomainsRegistry(reg);
-  return { cfg: loadGlobalConfig(), reg: loadDomainsRegistry() };
-}
-function findProjectConfig(startDir) {
-  let dir = path.resolve(startDir || process.cwd());
-  const root = path.parse(dir).root;
-  while (true) {
-    const p = path.join(dir, ".raggai", "config.toml");
-    if (fs.existsSync(p)) {
-      return { dir, config: readTomlFile(p, {}) };
-    }
-    if (dir === root)
-      break;
-    dir = path.dirname(dir);
-  }
-  return null;
-}
-function resolveContext(cwd) {
-  bootstrapDefaults();
-  const project = findProjectConfig(cwd);
-  const globalCfg = loadGlobalConfig();
-  const envDomain = process.env.RAGGAI_DOMAIN;
-  const envDomains = process.env.RAGGAI_DOMAINS?.split(",").map((s) => s.trim()).filter(Boolean);
-  const activeDomain = envDomain || project?.config.domain || globalCfg.defaultDomain || "global";
-  const overlay = envDomains && envDomains.length ? envDomains : project?.config.include || globalCfg.overlay || [activeDomain, "global"].filter((v, i, a) => a.indexOf(v) === i);
-  const excludeDirs = Array.from(new Set([...globalCfg.excludeDirs || [], ...project?.config.excludeDirs || []]));
-  const excludePatterns = Array.from(new Set([...globalCfg.excludePatterns || [], ...project?.config.excludePatterns || []]));
-  const embeddingCache = project?.config.embeddingCache ?? globalCfg.embeddingCache ?? true;
-  return { project, globalCfg, activeDomain, overlay: Array.from(new Set(overlay)), home: getRaggaiHome(), excludeDirs, excludePatterns, embeddingCache };
+  return { vector, graph, domains: opts.domains, timingMs: Date.now() - t0 };
 }
 
 // src/domain/services/text-splitter.ts
-var LANGUAGE_RULES = {
-  bracketBased: {
-    startMarkers: [
-      /export\s+(const|class|function|interface)/,
-      /class\s+\w+/,
-      /(public|private|protected|async)\s+/,
-      /function\s+\w+/
-    ],
-    endMarkers: ["}", "};"]
-  },
-  py: {
-    startMarkers: [/^def\s+\w+/, /^class\s+\w+/, /^@\w+/],
-    endMarkers: ["#", "def ", "class "]
-  },
-  compiled: {
-    startMarkers: [/^func\s+/, /^fn\s+/, /^pub\s+fn\s+/, /^type\s+\w+\s+struct/],
-    endMarkers: ["}"]
-  }
-};
 function chunkCodebase(fileContent, filePath) {
   const lines = fileContent.split(`
 `);
@@ -4717,6 +4836,28 @@ function chunkTextWithOverlap(text, chunkSize = 120, overlap = 25) {
   }
   return chunks;
 }
+var LANGUAGE_RULES;
+var init_text_splitter = __esm(() => {
+  LANGUAGE_RULES = {
+    bracketBased: {
+      startMarkers: [
+        /export\s+(const|class|function|interface)/,
+        /class\s+\w+/,
+        /(public|private|protected|async)\s+/,
+        /function\s+\w+/
+      ],
+      endMarkers: ["}", "};"]
+    },
+    py: {
+      startMarkers: [/^def\s+\w+/, /^class\s+\w+/, /^@\w+/],
+      endMarkers: ["#", "def ", "class "]
+    },
+    compiled: {
+      startMarkers: [/^func\s+/, /^fn\s+/, /^pub\s+fn\s+/, /^type\s+\w+\s+struct/],
+      endMarkers: ["}"]
+    }
+  };
+});
 
 // src/domain/services/graph-ingest.ts
 function emptyGraphIngestMetrics() {
@@ -4734,7 +4875,6 @@ function addGraphIngestMetrics(acc, m) {
     acc.byMethod[k] = (acc.byMethod[k] || 0) + v;
   return acc;
 }
-var DEFAULT_MIN_CONFIDENCE = 0.5;
 function resolveMinConfidence(explicit) {
   if (typeof explicit === "number" && Number.isFinite(explicit))
     return explicit;
@@ -4762,10 +4902,10 @@ function graphIngestForFile(graph, extractor, input, opts) {
   metrics.merged = up.merged;
   return metrics;
 }
+var DEFAULT_MIN_CONFIDENCE = 0.5;
 
 // src/domain/services/ingest-embed.ts
-import * as crypto from "crypto";
-var INGEST_BATCH_SIZE = 16;
+import * as crypto2 from "crypto";
 async function embedAndSaveChunks(ports, items, opts) {
   if (!items.length)
     return { count: 0, embedMs: 0, writeMs: 0 };
@@ -4777,7 +4917,7 @@ async function embedAndSaveChunks(ports, items, opts) {
   const w0 = Date.now();
   for (let i = 0;i < items.length; i++) {
     await vectorPort.save({
-      id: items[i].id ?? crypto.randomUUID(),
+      id: items[i].id ?? crypto2.randomUUID(),
       text: items[i].saveText,
       embedding: vecs[i],
       meta: items[i].meta
@@ -4785,6 +4925,408 @@ async function embedAndSaveChunks(ports, items, opts) {
   }
   return { count: items.length, embedMs, writeMs: Date.now() - w0 };
 }
+var INGEST_BATCH_SIZE = 16;
+var init_ingest_embed = () => {};
+
+// src/config/fs-utils.ts
+import * as fs6 from "fs";
+import * as path5 from "path";
+function compilePatterns(patterns) {
+  const out = [];
+  for (const p of patterns || []) {
+    try {
+      out.push(new RegExp(p, "i"));
+    } catch {}
+  }
+  return out;
+}
+function isSensitivePath(p, extraPatterns) {
+  const base = path5.basename(p);
+  const all = [...DEFAULT_EXCLUDE_FILES, ...extraPatterns || []];
+  return all.some((r) => r.test(base) || r.test(p));
+}
+function shouldExcludeDir(name, extraDirs) {
+  return DEFAULT_EXCLUDE_DIRS.has(name) || !!extraDirs?.has(name);
+}
+function walkFiles(root, opts) {
+  const out = [];
+  const exts = opts?.exts;
+  const extraDirs = opts?.excludeDirs?.length ? new Set(opts.excludeDirs) : undefined;
+  const extraPatterns = compilePatterns(opts?.excludePatterns);
+  const st = fs6.statSync(root);
+  if (st.isFile()) {
+    const fp = path5.resolve(root);
+    if (isSensitivePath(fp, extraPatterns))
+      return [];
+    const ext = path5.basename(fp).split(".").pop()?.toLowerCase() || "";
+    if (exts && !exts.has(ext))
+      return [];
+    return [fp];
+  }
+  const walk = (dir) => {
+    let entries = [];
+    try {
+      entries = fs6.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const fp = path5.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (shouldExcludeDir(e.name, extraDirs))
+          continue;
+        walk(fp);
+      } else if (e.isFile()) {
+        if (isSensitivePath(fp, extraPatterns))
+          continue;
+        const ext = e.name.split(".").pop()?.toLowerCase() || "";
+        if (exts && !exts.has(ext))
+          continue;
+        out.push(fp);
+      }
+    }
+  };
+  walk(path5.resolve(root));
+  return out;
+}
+function walkCodeFiles(root, opts) {
+  return walkFiles(root, { ...opts, exts: new Set(["ts", "tsx", "js", "jsx", "py", "go", "rs", "json", "yaml", "yml", "css", "toml", "sql", "sh", "java", "rb", "php", "c", "cpp", "h", "cs"]) });
+}
+function walkMarkdownFiles(root, opts) {
+  return walkFiles(root, { ...opts, exts: new Set(["md"]) });
+}
+var DEFAULT_EXCLUDE_DIRS, DEFAULT_EXCLUDE_FILES;
+var init_fs_utils = __esm(() => {
+  DEFAULT_EXCLUDE_DIRS = new Set(["node_modules", ".git", "dist", "data", ".opencode", ".idea", "build", "coverage", ".next", ".turbo", ".cache"]);
+  DEFAULT_EXCLUDE_FILES = [/\.env(\.|$)/i, /secret/i, /credential/i, /\.pem$/i, /\.key$/i, /id_rsa/i, /\.sqlite$/i, /\.db$/i, /token/i];
+});
+
+// src/domain/services/structure-docs.ts
+import * as fs7 from "fs";
+import * as path6 from "path";
+function isMarkdown(p) {
+  return /\.(md|mdx|markdown)$/i.test(p);
+}
+function extractHeadings(content) {
+  const out = [];
+  let inFence = false;
+  for (const line of content.split(`
+`)) {
+    const t = line.trim();
+    if (/^(```|~~~)/.test(t)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence)
+      continue;
+    const m = t.match(/^(#{1,6})\s+(.+)$/);
+    if (m)
+      out.push({ level: m[1].length, text: m[2].trim() });
+  }
+  return out;
+}
+function renderTree(paths) {
+  const root = {};
+  for (const p of paths) {
+    const segs = p.split("/").filter(Boolean);
+    let cur = root;
+    for (const seg of segs) {
+      if (!cur[seg])
+        cur[seg] = {};
+      cur = cur[seg];
+    }
+  }
+  const lines = [];
+  const walk = (node, prefix, name) => {
+    if (name)
+      lines.push(prefix + name + (Object.keys(node).length ? "/" : ""));
+    const keys = Object.keys(node).sort();
+    keys.forEach((k, i) => {
+      const isLast = i === keys.length - 1;
+      const childPrefix = name ? prefix + (isLast ? "  " : "│ ") : "";
+      walk(node[k], childPrefix, k);
+    });
+  };
+  const topKeys = Object.keys(root).sort();
+  topKeys.forEach((k, i) => {
+    const isLast = i === topKeys.length - 1;
+    walk(root[k], "", k);
+  });
+  return lines.join(`
+`);
+}
+function generateStructureDocs(opts) {
+  const outDir = opts.outDir || getDomainDir(opts.domain);
+  fs7.mkdirSync(outDir, { recursive: true });
+  const base = opts.projectDir ? opts.projectDir.endsWith("/") ? opts.projectDir : opts.projectDir + "/" : "";
+  const rel = (p) => base && p.startsWith(base) ? p.slice(base.length) : p;
+  const absFiles = Object.keys(opts.manifest).sort();
+  const files = absFiles.map(rel).sort();
+  const mdFiles = absFiles.filter(isMarkdown);
+  const structLines = [];
+  structLines.push(`# Structure — ${opts.domain}`);
+  structLines.push("");
+  structLines.push("## File tree");
+  structLines.push("```");
+  structLines.push(renderTree(files));
+  structLines.push("```");
+  structLines.push("");
+  structLines.push("## Document outlines");
+  for (const f of mdFiles) {
+    let content = "";
+    try {
+      content = fs7.readFileSync(f, "utf-8");
+    } catch {
+      content = "";
+    }
+    const headings = extractHeadings(content);
+    structLines.push(`### ${path6.basename(f)}`);
+    structLines.push(`Path: \`${rel(f)}\``);
+    if (headings.length === 0) {
+      structLines.push("_No headings._");
+    } else {
+      for (const h of headings) {
+        structLines.push(`${"  ".repeat(Math.max(0, h.level - 1))}- ${h.text}`);
+      }
+    }
+    structLines.push("");
+  }
+  const structurePath = path6.join(outDir, "STRUCTURE.md");
+  fs7.writeFileSync(structurePath, structLines.join(`
+`), "utf-8");
+  const archLines = [];
+  archLines.push(`# Architecture — ${opts.domain}`);
+  archLines.push("");
+  archLines.push("## Files by directory");
+  const byDir = {};
+  for (const f of files) {
+    const d = path6.dirname(f);
+    if (!byDir[d])
+      byDir[d] = [];
+    byDir[d].push(path6.basename(f));
+  }
+  const dirs = Object.keys(byDir).sort();
+  for (const d of dirs) {
+    archLines.push(`- \`${d}\` (${byDir[d].length} files)`);
+  }
+  archLines.push("");
+  archLines.push("## Markdown documents");
+  archLines.push(`- Count: ${mdFiles.length}`);
+  archLines.push("");
+  archLines.push("## Code files");
+  const codeFiles = files.filter((f) => !isMarkdown(f));
+  archLines.push(`- Count: ${codeFiles.length}`);
+  archLines.push("");
+  archLines.push("_Dependency and layer details are available in the knowledge graph (method: import, structure, architecture)._");
+  const architecturePath = path6.join(outDir, "ARCHITECTURE.md");
+  fs7.writeFileSync(architecturePath, archLines.join(`
+`), "utf-8");
+  return { structurePath, architecturePath };
+}
+var init_structure_docs = __esm(() => {
+  init_raggai_paths();
+});
+
+// src/domain/services/ingest-service.ts
+import * as fs8 from "fs";
+import * as path7 from "path";
+import * as crypto3 from "crypto";
+async function safeDeletePath(vectorPort, fp) {
+  if (!vectorPort.deleteByPath)
+    return false;
+  try {
+    const r = await vectorPort.deleteByPath(fp);
+    return !!(r && r.deleted === false);
+  } catch {
+    return true;
+  }
+}
+async function cleanupOrphanVectors(vectorPort, manifest, opts) {
+  if (!vectorPort.listPaths || !vectorPort.deleteByPath)
+    return { scanned: 0, deleted: 0, failed: 0, dryRun: !!opts?.dryRun, orphanPaths: [] };
+  const paths = await vectorPort.listPaths();
+  const orphanPaths = paths.filter((p) => !manifest[p]);
+  let deleted = 0, failed = 0;
+  if (!opts?.dryRun) {
+    for (const p of orphanPaths) {
+      const hadFailure = await safeDeletePath(vectorPort, p);
+      if (hadFailure)
+        failed++;
+      else
+        deleted++;
+    }
+  }
+  return { scanned: paths.length, deleted, failed, dryRun: !!opts?.dryRun, orphanPaths };
+}
+async function ingestPath(ports, opts) {
+  const t0 = Date.now();
+  const p = path7.resolve(opts.targetPath);
+  if (!fs8.existsSync(p))
+    throw new Error(`Path not found: ${p}`);
+  const stat = fs8.statSync(p);
+  const manifest = loadManifest(opts.domain);
+  const walkOpts = opts.walkOpts || {};
+  const results = [];
+  const runNotes = opts.mode === "notes" || opts.mode === "auto" && (stat.isFile() ? p.endsWith(".md") : true);
+  const runCode = opts.mode === "code" || opts.mode === "auto" && (stat.isDirectory() || stat.isFile() && !p.endsWith(".md"));
+  const makeResult = (mode) => ({
+    domain: opts.domain,
+    mode,
+    filesSeen: 0,
+    filesProcessed: 0,
+    filesSkipped: 0,
+    blocksIndexed: 0,
+    orphansPruned: 0,
+    deleteFailures: 0,
+    failedFiles: 0,
+    graph: emptyGraphIngestMetrics(),
+    timingMs: 0,
+    timings: { scanMs: 0, embedMs: 0, writeMs: 0, pruneMs: 0 }
+  });
+  const emitStructure = (res) => {
+    if (opts.emitStructure === false)
+      return;
+    const outDir = opts.emitDir ? path7.resolve(opts.emitDir) : opts.projectDir ? path7.join(opts.projectDir, ".raggai") : getDomainDir(opts.domain);
+    res.structurePaths = generateStructureDocs({ domain: opts.domain, manifest, outDir, projectDir: opts.projectDir });
+  };
+  if (runNotes) {
+    const res = makeResult("notes");
+    const s0 = Date.now();
+    const files = stat.isFile() ? [p] : walkMarkdownFiles(p, walkOpts);
+    res.timings.scanMs += Date.now() - s0;
+    res.filesSeen = files.length;
+    const seen = new Set(files);
+    for (const f of files) {
+      try {
+        const content = fs8.readFileSync(f, "utf-8");
+        const h = hash(content);
+        if (!opts.force && manifest[f] === h) {
+          res.filesSkipped++;
+          continue;
+        }
+        if (manifest[f] && await safeDeletePath(ports.vectorPort, f))
+          res.deleteFailures++;
+        const chunks = chunkTextWithOverlap(content);
+        const items = chunks.map((chunk) => ({ text: chunk, saveText: `[Note: ${path7.basename(f)}] ${chunk}`, meta: { type: "note", path: f, fileHash: h } }));
+        const r = await embedAndSaveChunks(ports, items);
+        res.blocksIndexed += r.count;
+        res.timings.embedMs += r.embedMs;
+        res.timings.writeMs += r.writeMs;
+        if (opts.noGraph !== true)
+          addGraphIngestMetrics(res.graph, graphIngestForFile(ports.graphPort, ports.extractionPort, { kind: "note", path: f, text: content, hash: h, extractStructure: opts.extractStructure !== false }, { minConfidence: opts.graphMinConfidence }));
+        manifest[f] = h;
+        res.filesProcessed++;
+      } catch (err) {
+        res.failedFiles++;
+        console.warn?.(`[raggai] import warn: ${f}: ${err?.message || err}`);
+      }
+    }
+    const p0 = Date.now();
+    for (const old of Object.keys(manifest)) {
+      if (old.startsWith(p) && !seen.has(old) && !fs8.existsSync(old)) {
+        if (await safeDeletePath(ports.vectorPort, old))
+          res.deleteFailures++;
+        const g = ports.graphPort.removeFactsBySource(old);
+        res.graph.prunedEdges += g.removedEdges;
+        res.graph.prunedNodes += g.removedNodes;
+        delete manifest[old];
+        res.orphansPruned++;
+      }
+    }
+    res.timings.pruneMs += Date.now() - p0;
+    saveManifest(opts.domain, manifest);
+    emitStructure(res);
+    res.timingMs = Date.now() - t0;
+    results.push(res);
+  }
+  if (runCode) {
+    const res = makeResult("code");
+    const s0 = Date.now();
+    const files = stat.isFile() ? [p] : walkCodeFiles(p, walkOpts);
+    res.timings.scanMs += Date.now() - s0;
+    res.filesSeen = files.length;
+    const seen = new Set(files);
+    for (const f of files) {
+      try {
+        const content = fs8.readFileSync(f, "utf-8");
+        const h = hash(content);
+        if (!opts.force && manifest[f] === h) {
+          res.filesSkipped++;
+          continue;
+        }
+        if (manifest[f] && await safeDeletePath(ports.vectorPort, f))
+          res.deleteFailures++;
+        const chunks = chunkCodebase(content, f);
+        const items = chunks.map((chunk) => ({ text: chunk, saveText: chunk, meta: { type: "code", path: f, fileHash: h } }));
+        const r = await embedAndSaveChunks(ports, items);
+        res.blocksIndexed += r.count;
+        res.timings.embedMs += r.embedMs;
+        res.timings.writeMs += r.writeMs;
+        if (opts.noGraph !== true)
+          addGraphIngestMetrics(res.graph, graphIngestForFile(ports.graphPort, ports.extractionPort, { kind: "code", path: f, text: content, hash: h, language: f.split(".").pop(), extractStructure: opts.extractStructure !== false }, { minConfidence: opts.graphMinConfidence }));
+        manifest[f] = h;
+        res.filesProcessed++;
+      } catch (err) {
+        res.failedFiles++;
+        console.warn?.(`[raggai] import warn: ${f}: ${err?.message || err}`);
+      }
+    }
+    const p0 = Date.now();
+    for (const old of Object.keys(manifest)) {
+      if (old.startsWith(p) && !seen.has(old) && !fs8.existsSync(old)) {
+        if (await safeDeletePath(ports.vectorPort, old))
+          res.deleteFailures++;
+        const g = ports.graphPort.removeFactsBySource(old);
+        res.graph.prunedEdges += g.removedEdges;
+        res.graph.prunedNodes += g.removedNodes;
+        delete manifest[old];
+        res.orphansPruned++;
+      }
+    }
+    res.timings.pruneMs += Date.now() - p0;
+    saveManifest(opts.domain, manifest);
+    emitStructure(res);
+    res.timingMs = Date.now() - t0;
+    results.push(res);
+  }
+  if (opts.cleanupOrphans !== false) {
+    const cleanup = await cleanupOrphanVectors(ports.vectorPort, manifest, { dryRun: opts.cleanupDryRun });
+    for (const r of results) {
+      r.vectorCleanup = cleanup;
+      if (!cleanup.dryRun) {
+        r.orphansPruned += cleanup.deleted;
+        r.deleteFailures += cleanup.failed;
+      }
+    }
+  }
+  return results;
+}
+var hash = (s) => crypto3.createHash("sha256").update(s).digest("hex"), manifestPath2 = (d) => path7.join(getDomainDir(d), "index-manifest.json"), loadManifest = (d) => {
+  try {
+    return JSON.parse(fs8.readFileSync(manifestPath2(d), "utf-8"));
+  } catch {
+    return {};
+  }
+}, saveManifest = (d, m) => {
+  fs8.mkdirSync(getDomainDir(d), { recursive: true });
+  fs8.writeFileSync(manifestPath2(d), JSON.stringify(m, null, 2));
+};
+var init_ingest_service = __esm(() => {
+  init_text_splitter();
+  init_ingest_embed();
+  init_fs_utils();
+  init_structure_docs();
+  init_raggai_paths();
+});
+
+// src/index.ts
+import { Plugin } from "@opencode/plugin";
+
+// src/adapters/inbound/agent-plugin/tool-exports.ts
+init_raggai_paths();
+import * as fs9 from "fs";
+import * as path8 from "path";
+import * as crypto4 from "crypto";
 
 // src/domain/services/predicate-vocab.ts
 var CANONICAL_PREDICATES = [
@@ -5304,6 +5846,30 @@ function extractCodeFacts(input) {
     facts.push({ subject: s, predicate, object: o, confidence, method, sourcePath: input.path, sourceHash: input.hash, evidence: evidence.slice(0, 200) });
   };
   const ext = String(input.language ?? path2.extname(input.path).slice(1)).toLowerCase();
+  const structure = input.extractStructure !== false;
+  if (structure) {
+    const parentDir = path2.basename(path2.dirname(input.path));
+    if (parentDir && parentDir !== "." && parentDir !== "/" && isValidEntity(parentDir)) {
+      emit(doc, "part_of", parentDir, 0.8, "structure", input.path);
+    }
+    const lower = input.path.replace(/\\\\/g, "/").toLowerCase();
+    const layerPatterns = [
+      ["/domain/", "domain"],
+      ["/adapters/", "adapters"],
+      ["/ports/", "ports"],
+      ["/config/", "config"],
+      ["/cli/", "cli"],
+      ["/web/", "web"],
+      ["/services/", "services"],
+      ["/components/", "components"]
+    ];
+    for (const [pat, layer] of layerPatterns) {
+      if (lower.includes(pat)) {
+        emit(doc, "layer", layer, 0.75, "architecture", input.path);
+        break;
+      }
+    }
+  }
   if (["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].includes(ext))
     scanJsLike(input, doc, emit);
   else if (ext === "py")
@@ -5370,6 +5936,8 @@ class DeterministicExtractionAdapter {
     let headingPredicate = null;
     let pendingFmPredicate = null;
     let tableHeader = null, tableRows = [];
+    const structure = input.extractStructure !== false;
+    const headingStack = [];
     const flushTable = () => {
       if (tableHeader) {
         const norm = tableHeader.map((c) => c.toLowerCase().replace(/[^a-z_]/g, "_").replace(/^_+|_+$/g, ""));
@@ -5435,10 +6003,18 @@ class DeterministicExtractionAdapter {
         continue;
       }
       flushTable();
-      const h = trimmed.match(/^#{1,6}\s+(.+)$/);
+      const h = trimmed.match(/^(#{1,6})\s+(.+)$/);
       if (h) {
-        const text = normalizeEntityText(h[1]);
+        const level = h[1].length;
+        const text = normalizeEntityText(h[2]);
         headingPredicate = isKnownPredicate(text) ? canonicalPredicate(text) : null;
+        if (structure && text) {
+          while (headingStack.length && headingStack[headingStack.length - 1].level >= level)
+            headingStack.pop();
+          const parent = headingStack.length ? headingStack[headingStack.length - 1].text : doc;
+          push(parent, "contains", text, 0.9, "structure", trimmed);
+          headingStack.push({ level, text });
+        }
         continue;
       }
       const b = trimmed.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/);
@@ -5470,9 +6046,11 @@ import { pipeline } from "@xenova/transformers";
 import { ONNX } from "@xenova/transformers/src/backends/onnx.js";
 
 // src/config/embedding-cache.ts
+init_raggai_paths();
 import * as fs3 from "fs";
 import * as path3 from "path";
-import * as crypto2 from "crypto";
+import * as crypto from "crypto";
+
 class EmbeddingCache {
   cacheFile;
   map = {};
@@ -5491,7 +6069,7 @@ class EmbeddingCache {
     }
   }
   key(text, model = "default") {
-    return crypto2.createHash("sha256").update(model + `
+    return crypto.createHash("sha256").update(model + `
 ` + text).digest("hex");
   }
   get(text, model) {
@@ -5624,8 +6202,10 @@ class XenovaAdapter {
 }
 
 // src/adapters/outbound/lancedb/lancedb.adapter.ts
+init_raggai_paths();
 import * as fs4 from "fs";
 import * as lancedb from "@lancedb/lancedb";
+
 class LanceDBAdapter {
   embeddingPort;
   db = null;
@@ -5675,6 +6255,21 @@ class LanceDBAdapter {
     }
     return { deleted: false, error: lastErr };
   }
+  async listPaths() {
+    await this.init();
+    try {
+      const rows = await this.table.query().select(["path"]).limit(1e5).toArray();
+      const set = new Set;
+      for (const r of rows) {
+        const p = r?.path;
+        if (typeof p === "string" && p && p !== "none")
+          set.add(p);
+      }
+      return [...set];
+    } catch {
+      return [];
+    }
+  }
   async count() {
     await this.init();
     try {
@@ -5693,24 +6288,37 @@ class LanceDBAdapter {
   async save(chunk) {
     await this.init();
     const items = Array.isArray(chunk) ? chunk : [chunk];
-    for (const c of items) {
-      const record = {
-        vector: c.embedding,
-        text: c.text,
-        domain: this.domain,
-        ...c.meta
-      };
-      await this.table.add([record]);
-    }
+    if (!items.length)
+      return;
+    const records = items.map((c) => ({
+      id: c.id,
+      vector: c.embedding,
+      text: c.text,
+      domain: this.domain,
+      ...c.meta
+    }));
+    await this.table.add(records);
   }
-  async search(queryEmbedding, k = 4) {
+  async search(queryEmbedding, k = 4, opts) {
     await this.init();
-    const hits = await this.table.search(queryEmbedding).distanceType("cosine").limit(k).toArray();
-    return hits.map((h) => ({
+    let q = this.table.search(queryEmbedding).distanceType("cosine").limit(opts?.type ? Math.max(k * 3, k) : k);
+    if (opts?.type) {
+      const t = String(opts.type).replace(/'/g, "''");
+      try {
+        q = q.where(`type = '${t}'`);
+      } catch {}
+    }
+    const hits = await q.toArray();
+    let out = hits.map((h) => ({
       id: h.text ?? "",
       score: 1 - (h._distance ?? 0),
       meta: { path: h.path, type: h.type, domain: h.domain || this.domain, text: h.text }
     }));
+    if (opts?.type)
+      out = out.filter((h) => h.meta?.type === opts.type);
+    if (typeof opts?.minScore === "number")
+      out = out.filter((h) => h.score >= opts.minScore);
+    return out.slice(0, k);
   }
   async clear() {
     if (fs4.existsSync(this.vectorDir))
@@ -5722,6 +6330,7 @@ class LanceDBAdapter {
 }
 
 // src/adapters/outbound/graphology/json-graph.adapter.ts
+init_raggai_paths();
 var import_graphology = __toESM(require_graphology_cjs(), 1);
 import * as fs5 from "fs";
 import * as path4 from "path";
@@ -5875,18 +6484,73 @@ class JsonGraphAdapter {
     return { removedEdges, removedNodes };
   }
   searchConnections(keyword) {
-    if (!this.graph.hasNode(keyword))
+    const nodes = this.resolveNodes(keyword, 3);
+    if (!nodes.length)
       return [];
-    const lines = [];
-    const render = (from, to, edgeKey) => {
+    const items = [];
+    const seen = new Set;
+    const push = (from, to, edgeKey, depth = 1) => {
       const attrs = this.graph.getEdgeAttributes(edgeKey);
-      lines.push(`Structured fact: [${from}] -> (${attrs?.relation ?? "?"}) -> [${to}]`);
+      const confidence = typeof attrs?.confidence === "number" ? attrs.confidence : 1;
+      const key = `${from}|${attrs?.relation ?? "?"}|${to}`;
+      if (seen.has(key))
+        return;
+      seen.add(key);
+      const conf = typeof attrs?.confidence === "number" ? `, conf=${confidence.toFixed(2)}` : "";
+      const degree = (this.graph.degree(from) || 0) + (this.graph.degree(to) || 0);
+      const line = `Structured fact${depth > 1 ? " (2-hop)" : ""}: [${from}] -> (${attrs?.relation ?? "?"}) -> [${to}]${conf}`;
+      items.push({ line, depth, confidence, degree, key });
     };
-    for (const edge of this.graph.outEdges(keyword))
-      render(keyword, this.graph.target(edge), edge);
-    for (const edge of this.graph.inEdges(keyword))
-      render(this.graph.source(edge), keyword, edge);
-    return lines;
+    const neighbors = [];
+    for (const node of nodes) {
+      for (const edge of this.graph.outEdges(node)) {
+        const t = this.graph.target(edge);
+        push(node, t, edge, 1);
+        neighbors.push(t);
+      }
+      for (const edge of this.graph.inEdges(node)) {
+        const s = this.graph.source(edge);
+        push(s, node, edge, 1);
+        neighbors.push(s);
+      }
+    }
+    const rankedNeighbors = [...new Set(neighbors)].filter((n) => !nodes.includes(n)).sort((a, b) => this.graph.degree(b) - this.graph.degree(a)).slice(0, 3);
+    for (const n of rankedNeighbors) {
+      const out = this.graph.outEdges(n).slice(0, 5);
+      const inn = this.graph.inEdges(n).slice(0, 5);
+      for (const edge of out)
+        push(n, this.graph.target(edge), edge, 2);
+      for (const edge of inn)
+        push(this.graph.source(edge), n, edge, 2);
+    }
+    items.sort((a, b) => a.depth - b.depth || b.confidence - a.confidence || b.degree - a.degree);
+    return items.slice(0, 40).map((i) => i.line);
+  }
+  resolveNodes(keyword, limit = 3) {
+    const k = String(keyword ?? "").trim();
+    if (!k)
+      return [];
+    if (this.graph.hasNode(k))
+      return [k];
+    const lower = k.toLowerCase();
+    const norm = lower.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const exact = [];
+    const prefix = [];
+    const contains = [];
+    for (const node of this.graph.nodes()) {
+      const nl = node.toLowerCase();
+      const nn = nl.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      if (nl === lower || nn === norm)
+        exact.push(node);
+      else if (norm.length >= 4 && (nn.startsWith(norm) || norm.startsWith(nn)))
+        prefix.push(node);
+      else if (norm.length >= 5 && nn.includes(norm))
+        contains.push(node);
+      if (exact.length >= limit)
+        break;
+    }
+    const out = [...exact, ...prefix, ...contains];
+    return [...new Set(out)].slice(0, limit);
   }
   auditAndExportTree() {
     let nosRemovidos = 0;
@@ -5969,83 +6633,42 @@ class JsonGraphAdapter {
   }
 }
 
-// src/config/fs-utils.ts
-import * as fs6 from "fs";
-import * as path5 from "path";
-var DEFAULT_EXCLUDE_DIRS = new Set(["node_modules", ".git", "dist", "data", ".opencode", ".idea", "build", "coverage", ".next", ".turbo", ".cache"]);
-var DEFAULT_EXCLUDE_FILES = [/\.env(\.|$)/i, /secret/i, /credential/i, /\.pem$/i, /\.key$/i, /id_rsa/i, /\.sqlite$/i, /\.db$/i, /token/i];
-function compilePatterns(patterns) {
-  const out = [];
-  for (const p of patterns || []) {
-    try {
-      out.push(new RegExp(p, "i"));
-    } catch {}
-  }
-  return out;
-}
-function isSensitivePath(p, extraPatterns) {
-  const base = path5.basename(p);
-  const all = [...DEFAULT_EXCLUDE_FILES, ...extraPatterns || []];
-  return all.some((r) => r.test(base) || r.test(p));
-}
-function shouldExcludeDir(name, extraDirs) {
-  return DEFAULT_EXCLUDE_DIRS.has(name) || !!extraDirs?.has(name);
-}
-function walkFiles(root, opts) {
-  const out = [];
-  const exts = opts?.exts;
-  const extraDirs = opts?.excludeDirs?.length ? new Set(opts.excludeDirs) : undefined;
-  const extraPatterns = compilePatterns(opts?.excludePatterns);
-  const st = fs6.statSync(root);
-  if (st.isFile()) {
-    const fp = path5.resolve(root);
-    if (isSensitivePath(fp, extraPatterns))
-      return [];
-    const ext = path5.basename(fp).split(".").pop()?.toLowerCase() || "";
-    if (exts && !exts.has(ext))
-      return [];
-    return [fp];
-  }
-  const walk = (dir) => {
-    let entries = [];
-    try {
-      entries = fs6.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      const fp = path5.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (shouldExcludeDir(e.name, extraDirs))
-          continue;
-        walk(fp);
-      } else if (e.isFile()) {
-        if (isSensitivePath(fp, extraPatterns))
-          continue;
-        const ext = e.name.split(".").pop()?.toLowerCase() || "";
-        if (exts && !exts.has(ext))
-          continue;
-        out.push(fp);
-      }
-    }
-  };
-  walk(path5.resolve(root));
-  return out;
-}
-function walkCodeFiles(root, opts) {
-  return walkFiles(root, { ...opts, exts: new Set(["ts", "tsx", "js", "jsx", "py", "go", "rs", "json", "yaml", "yml", "css", "toml", "sql", "sh", "java", "rb", "php", "c", "cpp", "h", "cs"]) });
-}
-function walkMarkdownFiles(root, opts) {
-  return walkFiles(root, { ...opts, exts: new Set(["md"]) });
-}
-
 // src/adapters/inbound/agent-plugin/tool-exports.ts
+function validateArgs(schema, args, toolName) {
+  if (!schema || schema.type !== "object")
+    return;
+  const a = args && typeof args === "object" ? args : {};
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  for (const k of required) {
+    const v = a[k];
+    if (v === undefined || v === null || typeof v === "string" && v.trim() === "") {
+      throw new Error(`Invalid input for ${toolName}: "${k}" is required`);
+    }
+  }
+  const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+  for (const [k, prop] of Object.entries(props)) {
+    const v = a[k];
+    if (v === undefined || v === null)
+      continue;
+    if (prop?.type === "string" && typeof v !== "string")
+      throw new Error(`Invalid input for ${toolName}: "${k}" must be a string`);
+    if (prop?.type === "boolean" && typeof v !== "boolean")
+      throw new Error(`Invalid input for ${toolName}: "${k}" must be a boolean`);
+    if (prop?.type === "number" && typeof v !== "number")
+      throw new Error(`Invalid input for ${toolName}: "${k}" must be a number`);
+    if (prop?.type === "array" && !Array.isArray(v))
+      throw new Error(`Invalid input for ${toolName}: "${k}" must be an array`);
+    if (prop?.type === "string" && prop?.minLength === 1 && v.trim() === "")
+      throw new Error(`Invalid input for ${toolName}: "${k}" cannot be empty`);
+  }
+}
 function raggaiTool(def) {
   return {
     name: def.name,
     description: def.description,
     input: def.inputSchema,
     execute: async (args, _context) => {
+      validateArgs(def.inputSchema, args, def.name);
       const out = await def.execute(args);
       if (out && typeof out === "object" && (("content" in out) || ("output" in out) || ("metadata" in out)))
         return out;
@@ -6067,48 +6690,29 @@ function getDomainContainer(domain) {
   const emb = getEmbedding();
   return { embeddingPort: emb, vectorPort: new LanceDBAdapter(emb, { domain }), graphPort: new JsonGraphAdapter({ domain }), extractionPort: sharedExtraction, domain };
 }
-function hashContent(s) {
-  return crypto3.createHash("sha256").update(s).digest("hex");
-}
-function manifestPath(domain) {
-  return path6.join(getDomainDir(domain), "index-manifest.json");
-}
-function loadManifest(domain) {
-  try {
-    return JSON.parse(fs7.readFileSync(manifestPath(domain), "utf-8"));
-  } catch {
-    return {};
-  }
-}
-function saveManifest(domain, m) {
-  fs7.mkdirSync(getDomainDir(domain), { recursive: true });
-  fs7.writeFileSync(manifestPath(domain), JSON.stringify(m, null, 2));
-}
 var consult_memory_personal = tool({
   name: "consult_memory_personal",
   description: "Hybrid search: vector (LanceDB) + graph (keywords) across project/global overlay",
-  inputSchema: { type: "object", properties: { query: { type: "string" }, keywords: { type: "array", items: { type: "string" } } }, required: ["query"] },
-  execute: async ({ query, keywords }) => {
+  inputSchema: { type: "object", properties: { query: { type: "string" }, keywords: { type: "array", items: { type: "string" } }, limit: { type: "number" }, minScore: { type: "number" } }, required: ["query"] },
+  execute: async ({ query, keywords, limit, minScore }) => {
     const ctx = resolveContext();
     const domains = ctx.overlay.length ? ctx.overlay : [ctx.activeDomain];
     const emb = getEmbedding();
-    const qEmb = await emb.generate(query);
-    let graphResults = [];
-    let vectorResults = [];
-    const all = await Promise.all(domains.map(async (d) => {
-      ensureDomain(d, d === "global" ? "global" : "custom");
-      const c = getDomainContainer(d);
-      const hits = await c.vectorPort.search(qEmb, 4);
-      const kws = keywords && keywords.length ? keywords : query.split(/\s+/).filter((w) => w.length > 3).slice(0, 3);
-      let g = [];
-      for (const kw of kws)
-        g = g.concat(c.graphPort.searchConnections(kw).map((x) => `[${d}] ${x}`));
-      return { d, hits, g };
-    }));
-    const mergedHits = all.flatMap((x) => x.hits.map((h) => ({ ...h, domain: x.d }))).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 6);
-    vectorResults = mergedHits.map((h) => `[${h.domain}|${h.meta?.type || ""}|${h.meta?.path || ""}|${((h.score || 0) * 100).toFixed(1)}%] ${h.meta?.text ?? h.id}`);
-    graphResults = all.flatMap((x) => x.g);
-    return { dados_grafo: graphResults, dados_vetor: vectorResults, domains };
+    await Promise.resolve();
+    const result = await hybridSearchDomains({
+      query,
+      keywords,
+      domains,
+      limit: typeof limit === "number" ? limit : typeof ctx.searchLimit === "number" ? ctx.searchLimit : 6,
+      minScore: typeof minScore === "number" ? minScore : typeof ctx.searchMinScore === "number" ? ctx.searchMinScore : undefined,
+      getPorts: (d) => {
+        ensureDomain(d, d === "global" ? "global" : "custom");
+        const c = getDomainContainer(d);
+        return { domain: d, embeddingPort: emb, vectorPort: c.vectorPort, graphPort: c.graphPort };
+      }
+    });
+    const vectorResults = result.vector.map((h) => `[${h.domain}|${h.type || ""}|${h.path || ""}|${h.relevance}] ${h.text}`);
+    return { dados_grafo: result.graph, dados_vetor: vectorResults, domains: result.domains, timing_ms: result.timingMs };
   }
 });
 var memorize_personal_fact = tool({
@@ -6122,9 +6726,10 @@ var memorize_personal_fact = tool({
       const d = ctx.activeDomain;
       ensureDomain(d, d === "global" ? "global" : "project");
       const c = getDomainContainer(d);
-      await c.vectorPort.save({ id: crypto3.randomUUID(), text: rawText, embedding: await c.embeddingPort.generate(rawText), meta: { type: "general", path: "none" } });
+      const emb = await c.embeddingPort.generate(rawText);
+      await c.vectorPort.save({ id: crypto4.randomUUID(), text: rawText, embedding: emb, meta: { type: "general", path: "none" } });
       if (entity && relation && target)
-        c.graphPort.upsertFacts([{ subject: entity, predicate: relation, object: target, confidence: 1, method: "manual" }]);
+        c.graphPort.upsertFacts([{ subject: entity, predicate: relation, object: target, confidence: 1, method: "manual", sourcePath: "none" }]);
       c.embeddingPort.flushCache?.();
       return { status: "Success", domain: d, timing_ms: Date.now() - t0, embedding_cache: c.embeddingPort.getCacheStats?.() || undefined };
     } catch (e) {
@@ -6135,145 +6740,56 @@ var memorize_personal_fact = tool({
 var import_markdown_notes = tool({
   name: "import_markdown_notes",
   description: ".md ingestion with overlap + auto graph into active domain (incremental by hash)",
-  inputSchema: { type: "object", properties: { targetPath: { type: "string" } }, required: ["targetPath"] },
-  execute: async ({ targetPath }) => {
+  inputSchema: { type: "object", properties: { targetPath: { type: "string" }, extractStructure: { type: "boolean", default: true }, emitStructure: { type: "boolean", default: true }, emitDir: { type: "string" } }, required: ["targetPath"] },
+  execute: async ({ targetPath, extractStructure = true, emitStructure = true, emitDir }) => {
     const t0 = Date.now();
-    const pResolved = path6.resolve(targetPath);
-    if (!fs7.existsSync(pResolved))
+    const pResolved = path8.resolve(targetPath);
+    if (!fs9.existsSync(pResolved))
       return { error: "Path not found" };
     const ctx = resolveContext();
     const d = ctx.activeDomain;
     ensureDomain(d, d === "global" ? "global" : "project");
     const c = getDomainContainer(d);
-    const manifest = loadManifest(d);
-    const files = fs7.statSync(pResolved).isFile() && pResolved.endsWith(".md") ? [pResolved] : walkMarkdownFiles(pResolved, { excludeDirs: ctx.excludeDirs, excludePatterns: ctx.excludePatterns });
-    const seen = new Set(files);
-    let processed = 0, skipped = 0, chunksTotal = 0, pruned = 0, deleteFailures = 0;
-    const graphStats = emptyGraphIngestMetrics();
-    const safeDelete = async (fp) => {
-      if (!c.vectorPort.deleteByPath)
-        return;
-      try {
-        const r = await c.vectorPort.deleteByPath(fp);
-        if (r && r.deleted === false)
-          deleteFailures++;
-      } catch {
-        deleteFailures++;
-      }
-    };
-    const embedSave = async (items) => {
-      const r = await embedAndSaveChunks(c, items);
-      chunksTotal += r.count;
-    };
-    for (const f of files) {
-      const content = fs7.readFileSync(f, "utf-8");
-      const h = hashContent(content);
-      if (manifest[f] === h) {
-        skipped++;
-        continue;
-      }
-      if (manifest[f])
-        await safeDelete(f);
-      const chunks = chunkTextWithOverlap(content);
-      await embedSave(chunks.map((chunk) => ({ text: chunk, saveText: `[Note: ${path6.basename(f)}] ${chunk}`, meta: { type: "note", path: f, fileHash: h } })));
-      addGraphIngestMetrics(graphStats, graphIngestForFile(c.graphPort, c.extractionPort, { kind: "note", path: f, text: content, hash: h }));
-      manifest[f] = h;
-      processed++;
-    }
-    for (const old of Object.keys(manifest)) {
-      if (old.startsWith(pResolved) && !seen.has(old) && !fs7.existsSync(old)) {
-        await safeDelete(old);
-        const g = c.graphPort.removeFactsBySource(old);
-        graphStats.prunedEdges += g.removedEdges;
-        graphStats.prunedNodes += g.removedNodes;
-        delete manifest[old];
-        pruned++;
-      }
-    }
-    saveManifest(d, manifest);
+    await Promise.resolve().then(() => init_ingest_service());
+    const [res] = await ingestPath(c, { domain: d, targetPath: pResolved, mode: "notes", extractStructure, emitStructure, emitDir, projectDir: ctx.project?.dir, walkOpts: { excludeDirs: ctx.excludeDirs, excludePatterns: ctx.excludePatterns }, graphMinConfidence: typeof ctx.graphMinConfidence === "number" ? ctx.graphMinConfidence : undefined });
     c.embeddingPort.flushCache?.();
-    return { status: "Success", domain: d, files_processed: processed, files_skipped: skipped, blocks_indexed: chunksTotal, orphans_pruned: pruned, delete_failures: deleteFailures, graph: graphStats, timing_ms: Date.now() - t0, embedding_cache: c.embeddingPort.getCacheStats?.() || undefined };
+    return { status: "Success", domain: d, files_processed: res.filesProcessed, files_skipped: res.filesSkipped, blocks_indexed: res.blocksIndexed, orphans_pruned: res.orphansPruned, delete_failures: res.deleteFailures, graph: res.graph, structure: res.structurePaths, timing_ms: Date.now() - t0, embedding_cache: c.embeddingPort.getCacheStats?.() || undefined };
   }
 });
 var index_local_codebase = tool({
   name: "index_local_codebase",
   description: "Indexes source code into active domain (incremental by hash)",
-  inputSchema: { type: "object", properties: { repoPath: { type: "string" } }, required: ["repoPath"] },
-  execute: async ({ repoPath }) => {
+  inputSchema: { type: "object", properties: { repoPath: { type: "string" }, extractStructure: { type: "boolean", default: true }, emitStructure: { type: "boolean", default: true }, emitDir: { type: "string" } }, required: ["repoPath"] },
+  execute: async ({ repoPath, extractStructure = true, emitStructure = true, emitDir }) => {
     const t0 = Date.now();
-    const pAbsoluto = path6.resolve(repoPath);
-    if (!fs7.existsSync(pAbsoluto))
+    const pAbsoluto = path8.resolve(repoPath);
+    if (!fs9.existsSync(pAbsoluto))
       return { error: "Path not found" };
     const ctx = resolveContext();
     const d = ctx.activeDomain;
     ensureDomain(d, d === "global" ? "global" : "project");
     const c = getDomainContainer(d);
-    const manifest = loadManifest(d);
-    const files = walkCodeFiles(pAbsoluto, { excludeDirs: ctx.excludeDirs, excludePatterns: ctx.excludePatterns });
-    const seen = new Set(files);
-    let total = 0, processed = 0, skipped = 0, pruned = 0, deleteFailures = 0;
-    const graphStats = emptyGraphIngestMetrics();
-    const safeDelete = async (fp) => {
-      if (!c.vectorPort.deleteByPath)
-        return;
-      try {
-        const r = await c.vectorPort.deleteByPath(fp);
-        if (r && r.deleted === false)
-          deleteFailures++;
-      } catch {
-        deleteFailures++;
-      }
-    };
-    const embedSave = async (items) => {
-      const r = await embedAndSaveChunks(c, items);
-      total += r.count;
-    };
-    for (const f of files) {
-      try {
-        const content = fs7.readFileSync(f, "utf-8");
-        const h = hashContent(content);
-        if (manifest[f] === h) {
-          skipped++;
-          continue;
-        }
-        if (manifest[f])
-          await safeDelete(f);
-        const chunks = chunkCodebase(content, f);
-        await embedSave(chunks.map((chunk) => ({ text: chunk, saveText: chunk, meta: { type: "code", path: f, fileHash: h } })));
-        addGraphIngestMetrics(graphStats, graphIngestForFile(c.graphPort, c.extractionPort, { kind: "code", path: f, text: content, hash: h, language: f.split(".").pop() }));
-        manifest[f] = h;
-        processed++;
-      } catch {}
-    }
-    for (const old of Object.keys(manifest)) {
-      if (old.startsWith(pAbsoluto) && !seen.has(old) && !fs7.existsSync(old)) {
-        await safeDelete(old);
-        const g = c.graphPort.removeFactsBySource(old);
-        graphStats.prunedEdges += g.removedEdges;
-        graphStats.prunedNodes += g.removedNodes;
-        delete manifest[old];
-        pruned++;
-      }
-    }
-    saveManifest(d, manifest);
+    await Promise.resolve().then(() => init_ingest_service());
+    const [res] = await ingestPath(c, { domain: d, targetPath: pAbsoluto, mode: "code", extractStructure, emitStructure, emitDir, projectDir: ctx.project?.dir, walkOpts: { excludeDirs: ctx.excludeDirs, excludePatterns: ctx.excludePatterns }, graphMinConfidence: typeof ctx.graphMinConfidence === "number" ? ctx.graphMinConfidence : undefined });
     c.embeddingPort.flushCache?.();
-    return { status: "Success", domain: d, files_processed: processed, files_skipped: skipped, blocks_indexed: total, orphans_pruned: pruned, delete_failures: deleteFailures, graph: graphStats, timing_ms: Date.now() - t0, embedding_cache: c.embeddingPort.getCacheStats?.() || undefined };
+    return { status: "Success", domain: d, files_processed: res.filesProcessed, files_skipped: res.filesSkipped, blocks_indexed: res.blocksIndexed, orphans_pruned: res.orphansPruned, delete_failures: res.deleteFailures, graph: res.graph, structure: res.structurePaths, timing_ms: Date.now() - t0, embedding_cache: c.embeddingPort.getCacheStats?.() || undefined };
   }
 });
 var search_semantic_codebase = tool({
   name: "search_semantic_codebase",
   description: "Semantic code search across overlay domains",
-  inputSchema: { type: "object", properties: { query: { type: "string" }, limit: { type: "number", default: 4 } }, required: ["query"] },
-  execute: async ({ query, limit = 4 }) => {
+  inputSchema: { type: "object", properties: { query: { type: "string" }, limit: { type: "number", default: 4 }, minScore: { type: "number" } }, required: ["query"] },
+  execute: async ({ query, limit = 4, minScore }) => {
     const ctx = resolveContext();
     const domains = ctx.overlay.length ? ctx.overlay : [ctx.activeDomain];
     const emb = getEmbedding();
     const qEmb = await emb.generate(query);
+    const perDomainLimit = Math.max(limit, 8);
     const all = await Promise.all(domains.map(async (d) => {
       ensureDomain(d, d === "global" ? "global" : "custom");
       const c = getDomainContainer(d);
-      const hits = await c.vectorPort.search(qEmb, limit);
-      return hits.filter((h) => h.meta?.type === "code").map((h) => ({ ...h, domain: d }));
+      const hits = await c.vectorPort.search(qEmb, perDomainLimit, { type: "code", minScore: typeof minScore === "number" ? minScore : undefined });
+      return hits.map((h) => ({ ...h, domain: d }));
     }));
     const merged = all.flat().sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, limit);
     return { context_recovered: merged.map((h, i) => ({ result_number: i + 1, file_path: h.meta?.path ?? "", relevance: `${((h.score ?? 0) * 100).toFixed(2)}%`, domain: h.domain, code_snippet: h.meta?.text ?? h.id })) };
@@ -6288,8 +6804,8 @@ var audit_and_visualize_graph = tool({
     const d = ctx.activeDomain;
     const c = getDomainContainer(d);
     const { relatorio, arvoreVisual } = c.graphPort.auditAndExportTree();
-    const out = path6.join(getDomainDir(d), "auditoria_grafo.md");
-    fs7.writeFileSync(out, `# Audit ${d}
+    const out = path8.join(getDomainDir(d), "auditoria_grafo.md");
+    fs9.writeFileSync(out, `# Audit ${d}
 ${relatorio}
 \`\`\`text
 ${arvoreVisual}
@@ -6305,7 +6821,7 @@ var export_visual_graph_map = tool({
     const ctx = resolveContext();
     const d = ctx.activeDomain;
     const c = getDomainContainer(d);
-    const out = path6.join(getDomainDir(d), "mapa_interativo.html");
+    const out = path8.join(getDomainDir(d), "mapa_interativo.html");
     c.graphPort.exportInteractiveHtml(out);
     return { status: "Success", domain: d, path: out };
   }
@@ -6323,7 +6839,7 @@ var reset_local_memory = tool({
     await c.vectorPort.clear();
     c.graphPort.clear();
     try {
-      fs7.unlinkSync(manifestPath(d));
+      fs9.unlinkSync(manifestPath(d));
     } catch {}
     return { status: "Success", domain: d };
   }

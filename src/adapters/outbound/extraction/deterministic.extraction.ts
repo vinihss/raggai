@@ -75,6 +75,8 @@ export class DeterministicExtractionAdapter implements GraphExtractionPort {
     let headingPredicate: string | null = null;
     let pendingFmPredicate: string | null = null;
     let tableHeader: string[] | null = null, tableRows: string[][] = [];
+    const structure = input.extractStructure !== false;
+    const headingStack: { level: number; text: string }[] = [];
 
     const flushTable = () => {
       if (tableHeader) {
@@ -131,10 +133,18 @@ export class DeterministicExtractionAdapter implements GraphExtractionPort {
       flushTable();
 
       // --- Headings ---
-      const h = trimmed.match(/^#{1,6}\s+(.+)$/);
+      const h = trimmed.match(/^(#{1,6})\s+(.+)$/);
       if (h) {
-        const text = normalizeEntityText(h[1]);
+        const level = h[1].length;
+        const text = normalizeEntityText(h[2]);
         headingPredicate = isKnownPredicate(text) ? canonicalPredicate(text) : null;
+        if (structure && text) {
+          // pop stack to parent level
+          while (headingStack.length && headingStack[headingStack.length - 1].level >= level) headingStack.pop();
+          const parent = headingStack.length ? headingStack[headingStack.length - 1].text : doc;
+          push(parent, "contains", text, 0.9, "structure", trimmed);
+          headingStack.push({ level, text });
+        }
         continue;
       }
 

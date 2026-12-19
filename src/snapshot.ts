@@ -1,66 +1,46 @@
 #!/usr/bin/env bun
-import * as fs from 'fs';
-import * as path from 'path';
-import { addSnapshot, listVersions, getVersion, resetToSnapshot, removeSnapshot } from './config/versions';
+import { addSnapshot, listVersions, resetToSnapshot, removeSnapshot } from './config/versions';
 
 const arg = process.argv[2];
 
 switch (arg) {
-  case '--list':
+  case '--list': {
     console.log('=== Histórico de Snapshots ===');
     const versions = listVersions();
-    if (versions.length === 0) {
-      console.log('Nenhum snapshot encontrado.');
-    } else {
-      versions.forEach((v, i) => {
-        console.log(`\n${v.id}: ${v.description}`);
-        console.log(`   Data: ${v.timestamp}`);
-        console.log(`   Inclui layers: ${v.layersIncluded.join(', ')}`);
-      });
-    }
+    if (versions.length === 0) console.log('Nenhum snapshot encontrado.');
+    else versions.forEach((v) => {
+      console.log(`\n${v.id}: ${v.description}`);
+      console.log(`   Data: ${v.timestamp}`);
+      console.log(`   Domains: ${(v.domains || []).join(', ') || '(none)'}`);
+    });
     break;
-
-  case '--remove':
+  }
+  case '--remove': {
     const removeId = process.argv[3];
-    if (!removeId) {
-      console.error('Usage: bun snapshot.ts --remove <versionId>');
-      process.exit(1);
-    }
-    removeSnapshot(removeId);
+    if (!removeId) { console.error('Usage: bun snapshot.ts --remove <versionId>'); process.exit(1); }
+    console.log(removeSnapshot(removeId) ? `✅ ${removeId} removido.` : `❌ Falha ao remover ${removeId}.`);
     break;
-
-  case '--rollback':
+  }
+  case '--rollback': {
     const rollbackId = process.argv[3];
-    if (!rollbackId) {
-      console.error('Usage: bun snapshot.ts --rollback <versionId>');
-      process.exit(1);
-    }
-    resetToSnapshot(rollbackId);
+    if (!rollbackId) { console.error('Usage: bun snapshot.ts --rollback <versionId> [--domains a,b] [--confirm]'); process.exit(1); }
+    const domainsArg = process.argv.find(a => a.startsWith('--domains='))?.split('=')[1] || (process.argv.includes('--domains') ? process.argv[process.argv.indexOf('--domains') + 1] : undefined);
+    const domains = domainsArg ? domainsArg.split(',').map(s=>s.trim()).filter(Boolean) : undefined;
+    const confirm = process.argv.includes('--confirm');
+    if (!confirm) { console.error('Rollback requer --confirm (sobrescreve dados do domínio).'); process.exit(1); }
+    const r = resetToSnapshot(rollbackId, domains);
+    if (r.ok) console.log(`✅ Rollback aplicado: ${r.restored.join(', ')}`);
+    else { console.error(`❌ ${r.error}`); process.exit(1); }
     break;
-
-  default:
-    // Criar novo snapshot (modo padrão)
-    const description = process.argv.slice(3).join(' ') || 'Snapshot automático';
-    
-    // Verifica quais layers estão disponíveis (pode ser lido de env var no futuro)
-    // Por padrão, snapshot todas as layers ativas
-    const layersIncluded = ['personal', 'general', 'dominio'];
-    
-    const versionId = addSnapshot(description, layersIncluded);
-    
-    const { getVersionsDir } = await import('./config/versions');
-    const versionsBase = getVersionsDir();
-    const targetDir = path.join(versionsBase, versionId);
-    const sourceDir = path.resolve('./data/layers');
-    fs.mkdirSync(targetDir, { recursive: true });
-    if (fs.existsSync(sourceDir)) {
-      fs.cpSync(sourceDir, targetDir, { recursive: true, force: true });
-      console.log(`✅ Snapshot ${versionId} criado com sucesso!`);
-      console.log(`   Local: ${targetDir}`);
-      console.log(`   Descrição: ${description}`);
-    } else {
-      console.log(`✅ Snapshot ${versionId} registrado (sem dados legados ./data/layers para copiar).`);
-      console.log(`   Local: ${targetDir}`);
-    }
+  }
+  default: {
+    const description = process.argv.slice(2).join(' ') || 'Snapshot automático';
+    const domainsArg = process.argv.find(a => a.startsWith('--domains='))?.split('=')[1] || (process.argv.includes('--domains') ? process.argv[process.argv.indexOf('--domains') + 1] : undefined);
+    const domains = domainsArg ? domainsArg.split(',').map(s=>s.trim()).filter(Boolean) : undefined;
+    const versionId = addSnapshot(description, domains);
+    console.log(`✅ Snapshot ${versionId} criado.`);
+    console.log(`   Descrição: ${description}`);
+    console.log(`   Domains: ${(domains || ['(all registered)']).join(', ')}`);
     break;
+  }
 }

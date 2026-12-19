@@ -15,6 +15,8 @@ export type GraphFactMethod =
   | "symbol" // deterministic code symbol extraction
   | "import" // code import statements
   | "inherit" // extends / implements / impl ... for ...
+  | "structure" // document/code structure (headings, modules, part_of)
+  | "architecture" // architectural layers and module organization
   | "llm" // model-assisted extraction (opt-in)
   | "manual"; // user-provided fact (e.g. memorize_personal_fact)
 
@@ -83,4 +85,6 @@ export interface ExtractionInput {
   hash?: string;
   /** Language hint for code extraction (e.g. "ts", "py"). */
   language?: string;
+  /** Whether to extract document/code structure facts (default true). */
+  extractStructure?: boolean;
 }

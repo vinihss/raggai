@@ -277,6 +277,28 @@ export function extractCodeFacts(input: ExtractionInput): EnrichedFact[] {
     facts.push({ subject: s, predicate, object: o, confidence, method, sourcePath: input.path, sourceHash: input.hash, evidence: evidence.slice(0, 200) });
   };
   const ext = String(input.language ?? path.extname(input.path).slice(1)).toLowerCase();
+
+  const structure = input.extractStructure !== false;
+  if (structure) {
+    const parentDir = path.basename(path.dirname(input.path));
+    if (parentDir && parentDir !== "." && parentDir !== "/" && isValidEntity(parentDir)) {
+      emit(doc, "part_of", parentDir, 0.8, "structure", input.path);
+    }
+    const lower = input.path.replace(/\\\\/g, "/").toLowerCase();
+    const layerPatterns: Array<[string, string]> = [
+      ["/domain/", "domain"],
+      ["/adapters/", "adapters"],
+      ["/ports/", "ports"],
+      ["/config/", "config"],
+      ["/cli/", "cli"],
+      ["/web/", "web"],
+      ["/services/", "services"],
+      ["/components/", "components"],
+    ];
+    for (const [pat, layer] of layerPatterns) {
+      if (lower.includes(pat)) { emit(doc, "layer", layer, 0.75, "architecture", input.path); break; }
+    }
+  }
   if (["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].includes(ext)) scanJsLike(input, doc, emit);
   else if (ext === "py") scanPython(input, doc, emit);
   else if (ext === "go") scanGo(input, doc, emit);

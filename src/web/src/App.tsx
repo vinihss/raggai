@@ -1,19 +1,20 @@
 import React, { useState, useEffect } from 'react'
 import './index.css'
 import { SnapshotPanel } from './components/SnapshotPanel'
-import { Dashboard } from './pages/Dashboard'
-import { SearchPage } from './pages/SearchPage'
 import { RecordsPage } from './pages/RecordsPage'
-import { GraphPage } from './pages/GraphPage'
+import { MainPage } from './pages/MainPage'
+import { AnalyticsPage } from './pages/AnalyticsPage'
 
-type Tab = 'dashboard' | 'search' | 'records' | 'graph' | 'snapshots'
+type Tab = 'main' | 'analytics' | 'records' | 'snapshots'
 
 function App() {
   const [domains, setDomains] = useState<string[]>(['global'])
-  const [activeDomain, setActiveDomain] = useState<string>('global')
+  const [activeDomain, setActiveDomain] = useState<string>(() => {
+    try { return localStorage.getItem('raggai.activeDomain') || 'global' } catch { return 'global' }
+  })
   const [snapshots, setSnapshots] = useState<any[]>([])
   const [status, setStatus] = useState<any>({})
-  const [tab, setTab] = useState<Tab>('dashboard')
+  const [tab, setTab] = useState<Tab>('main')
 
   const fetchData = async (domain?: string) => {
     const d = domain || activeDomain
@@ -36,6 +37,7 @@ function App() {
   }
 
   useEffect(() => { fetchData(activeDomain) }, [activeDomain])
+  useEffect(() => { try { localStorage.setItem('raggai.activeDomain', activeDomain) } catch {} }, [activeDomain])
 
   const TabBtn = ({ id, label }: { id: Tab; label: string }) => (
     <button onClick={() => setTab(id)} className={`px-3 py-2 rounded text-sm ${tab===id ? 'bg-gray-900 text-white' : 'bg-gray-100 hover:bg-gray-200'}`}>{label}</button>
@@ -49,16 +51,16 @@ function App() {
           <div className="flex items-center gap-2">
             <span className="text-sm text-gray-600">Domain:</span>
             <select value={activeDomain} onChange={e => setActiveDomain(e.target.value)} className="border rounded px-2 py-1 text-sm">
+              <option value="all">All (Todos)</option>
               {domains.map(d => <option key={d} value={d}>{d}</option>)}
             </select>
             <button onClick={() => fetchData(activeDomain)} className="text-xs px-2 py-1 rounded bg-gray-100">Refresh</button>
           </div>
         </div>
         <div className="max-w-7xl mx-auto px-6 pb-3 flex gap-2 flex-wrap">
-          <TabBtn id="dashboard" label="Dashboard" />
-          <TabBtn id="search" label="Search" />
+          <TabBtn id="main" label="Main" />
+          <TabBtn id="analytics" label="Analytics" />
           <TabBtn id="records" label="Records" />
-          <TabBtn id="graph" label="Graph" />
           <TabBtn id="snapshots" label="Snapshots" />
         </div>
         <div className="max-w-7xl mx-auto px-6 pb-3 flex gap-2 flex-wrap items-center text-xs text-gray-600">
@@ -76,8 +78,9 @@ function App() {
       <main className="max-w-7xl mx-auto p-6">
         {tab === 'dashboard' && <Dashboard activeDomain={activeDomain} status={status} />}
         {tab === 'search' && <SearchPage activeDomain={activeDomain} domains={domains} />}
+        {tab === 'main' && <MainPage activeDomain={activeDomain} domains={domains} projectDir={status?.project?.dir} status={status} />}
+        {tab === 'analytics' && <AnalyticsPage activeDomain={activeDomain} status={status} />}
         {tab === 'records' && <RecordsPage activeDomain={activeDomain} />}
-        {tab === 'graph' && <GraphPage activeDomain={activeDomain} />}
         {tab === 'snapshots' && (
           <section>
             <h2 className="text-xl font-semibold mb-4">Snapshots and Versioning</h2>

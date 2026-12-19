@@ -61,6 +61,21 @@ export class LanceDBAdapter implements VectorStorePort {
     return { deleted: false, error: lastErr };
   }
 
+  async listPaths(): Promise<string[]> {
+    await this.init();
+    try {
+      const rows = await this.table!.query().select(["path"]).limit(100000).toArray();
+      const set = new Set<string>();
+      for (const r of rows as any[]) {
+        const p = r?.path;
+        if (typeof p === "string" && p && p !== "none") set.add(p);
+      }
+      return [...set];
+    } catch {
+      return [];
+    }
+  }
+
   async count(): Promise<number | null> {
     await this.init();
     try {
@@ -80,25 +95,34 @@ export class LanceDBAdapter implements VectorStorePort {
   ): Promise<void> {
     await this.init();
     const items = Array.isArray(chunk) ? chunk : [chunk];
-    for (const c of items) {
-      const record = {
-        vector: c.embedding,
-        text: c.text,
-        domain: this.domain,
-        ...c.meta,
-      };
-      await this.table!.add([record]);
-    }
+    if (!items.length) return;
+    const records = items.map((c) => ({
+      id: c.id,
+      vector: c.embedding,
+      text: c.text,
+      domain: this.domain,
+      ...c.meta,
+    }));
+    // Batch insert (much faster than row-by-row for large ingests).
+    await this.table!.add(records as any);
   }
 
-  async search(queryEmbedding: number[], k = 4) {
+  async search(queryEmbedding: number[], k = 4, opts?: { type?: string; minScore?: number }) {
     await this.init();
-    const hits = await this.table!.search(queryEmbedding).distanceType("cosine").limit(k).toArray();
-    return hits.map((h: any) => ({
+    let q: any = this.table!.search(queryEmbedding).distanceType("cosine").limit(opts?.type ? Math.max(k * 3, k) : k);
+    if (opts?.type) {
+      const t = String(opts.type).replace(/'/g, "''");
+      try { q = q.where(`type = '${t}'`); } catch {}
+    }
+    const hits = await q.toArray();
+    let out = hits.map((h: any) => ({
       id: h.text ?? "",
       score: 1 - (h._distance ?? 0),
       meta: { path: h.path, type: h.type, domain: h.domain || this.domain, text: h.text },
     }));
+    if (opts?.type) out = out.filter((h: any) => h.meta?.type === opts.type);
+    if (typeof opts?.minScore === "number") out = out.filter((h: any) => h.score >= opts.minScore!);
+    return out.slice(0, k);
   }
 
   async clear() {

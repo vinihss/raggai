@@ -7,6 +7,8 @@ import { searchCommand } from "./commands/search";
 import { importCommand } from "./commands/import";
 import { exportCommand } from "./commands/export";
 import { graphCommand } from "./commands/graph";
+import { uiCommand } from "./commands/ui";
+import { serviceCommand } from "./commands/service";
 
 const args = process.argv.slice(2);
 const [cmd, sub, ...rest] = args;
@@ -22,6 +24,8 @@ Usage:
   raggai import <path> [--domain <name>] [--mode notes|code|auto]
   raggai export <name|all> [--format json|md|graph-html|audit|bundle] [--out <path>]
   raggai graph <name> [--domain <name>] [--json]
+  raggai ui [--port N] [--host H] [--dev] [--ui-port N] [--open] [--build]
+  raggai service <status|install|uninstall|start|stop|restart|enable|disable|logs>
 `);
 }
 
@@ -36,6 +40,9 @@ async function main() {
       case "import": return await importCommand(sub, rest);
       case "export": return await exportCommand(sub, rest);
       case "graph": return await graphCommand(sub, rest);
+      case "ui":
+      case "web": return await uiCommand(sub, rest);
+      case "service": return await serviceCommand(sub, rest);
       case "-h":
       case "--help":
       case undefined:

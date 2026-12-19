@@ -58,6 +58,8 @@ raggai init opencode [--domain <name>]
 raggai search "<query>" [--domain <name>] [--domains a,b] [--limit N] [--json]
 raggai import <path> [--domain <name>] [--mode notes|code|auto] [--force]
 raggai export <name|all> [--format json|md|graph-html|audit|bundle] [--out <path>]
+raggai graph <name> [--domain <name>] [--json]
+raggai ui [--port N] [--host H] [--dev] [--ui-port N] [--open] [--build]
 ```
 
 Notes:
@@ -212,9 +214,16 @@ Exported from `dist/index.js` (domain/context aware):
 ## Web UI & API
 
 ```bash
-bun ./web-server.ts                 # API on http://localhost:3000
-cd src/web && bun run dev --host 0.0.0.0 --port 5173
+raggai ui                           # API + built UI on http://127.0.0.1:3000
+raggai ui --port 4000 --open        # custom port, opens the browser
+raggai ui --dev                     # Vite dev server (hot reload) on :5173 proxying to the API
+raggai ui --build                   # (re)build the UI bundle, then serve it
+raggai ui --help                    # all flags (--host, --ui-port, ...)
 ```
+
+The command serves the API and the built UI (`src/web/dist`) from a single port. If the
+bundle is missing it keeps the API up and tells you to run `raggai ui --build`
+(or `--dev`). `bun ./web-server.ts` still works as the API-only entry point.
 
 Main API endpoints:
 - `/api/status`, `/api/domains`, `/api/records`, `/api/search`, `/api/graph`, `/api/graph/audit`, `/api/graph/export`, `/api/snapshots`, `/api/snapshot`, `/api/rollback`

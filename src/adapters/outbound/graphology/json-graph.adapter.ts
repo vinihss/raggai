@@ -190,15 +190,63 @@ export class JsonGraphAdapter implements GraphStorePort {
   }
 
   searchConnections(keyword: string): string[] {
-    if (!this.graph.hasNode(keyword)) return [];
-    const lines: string[] = [];
-    const render = (from: string, to: string, edgeKey: string) => {
-      const attrs = this.graph.getEdgeAttributes(edgeKey);
-      lines.push(`Structured fact: [${from}] -> (${attrs?.relation ?? "?"}) -> [${to}]`);
+    const nodes = this.resolveNodes(keyword, 3);
+    if (!nodes.length) return [];
+    const items: Array<{ line: string; depth: number; confidence: number; degree: number; key: string }> = [];
+    const seen = new Set<string>();
+    const push = (from: string, to: string, edgeKey: string, depth = 1) => {
+      const attrs = this.graph.getEdgeAttributes(edgeKey) as any;
+      const confidence = typeof attrs?.confidence === "number" ? attrs.confidence : 1;
+      const key = `${from}|${attrs?.relation ?? "?"}|${to}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const conf = typeof attrs?.confidence === "number" ? `, conf=${confidence.toFixed(2)}` : "";
+      const degree = (this.graph.degree(from) || 0) + (this.graph.degree(to) || 0);
+      const line = `Structured fact${depth > 1 ? " (2-hop)" : ""}: [${from}] -> (${attrs?.relation ?? "?"}) -> [${to}]${conf}`;
+      items.push({ line, depth, confidence, degree, key });
     };
-    for (const edge of this.graph.outEdges(keyword)) render(keyword, this.graph.target(edge), edge);
-    for (const edge of this.graph.inEdges(keyword)) render(this.graph.source(edge), keyword, edge);
-    return lines;
+    const neighbors: string[] = [];
+    for (const node of nodes) {
+      for (const edge of this.graph.outEdges(node)) { const t = this.graph.target(edge); push(node, t, edge, 1); neighbors.push(t); }
+      for (const edge of this.graph.inEdges(node)) { const s = this.graph.source(edge); push(s, node, edge, 1); neighbors.push(s); }
+    }
+    // 2-hop (bounded): expand a few highest-degree neighbors for extra context
+    const rankedNeighbors = [...new Set(neighbors)]
+      .filter(n => !nodes.includes(n))
+      .sort((a,b) => this.graph.degree(b) - this.graph.degree(a))
+      .slice(0, 3);
+    for (const n of rankedNeighbors) {
+      const out = this.graph.outEdges(n).slice(0, 5);
+      const inn = this.graph.inEdges(n).slice(0, 5);
+      for (const edge of out) push(n, this.graph.target(edge), edge, 2);
+      for (const edge of inn) push(this.graph.source(edge), n, edge, 2);
+    }
+    // Rank: shallower first, then higher confidence, then higher degree.
+    items.sort((a,b) => (a.depth - b.depth) || (b.confidence - a.confidence) || (b.degree - a.degree));
+    return items.slice(0, 40).map(i => i.line);
+  }
+
+  /** Resolve a keyword to existing nodes (exact, case-insensitive, normalized, then bounded contains). */
+  private resolveNodes(keyword: string, limit = 3): string[] {
+    const k = String(keyword ?? "").trim();
+    if (!k) return [];
+    if (this.graph.hasNode(k)) return [k];
+    const lower = k.toLowerCase();
+    const norm = lower.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const exact: string[] = [];
+    const prefix: string[] = [];
+    const contains: string[] = [];
+    for (const node of this.graph.nodes()) {
+      const nl = node.toLowerCase();
+      const nn = nl.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      if (nl === lower || nn === norm) exact.push(node);
+      else if (norm.length >= 4 && (nn.startsWith(norm) || norm.startsWith(nn))) prefix.push(node);
+      else if (norm.length >= 5 && nn.includes(norm)) contains.push(node);
+      if (exact.length >= limit) break;
+    }
+    const out = [...exact, ...prefix, ...contains];
+    // stable unique
+    return [...new Set(out)].slice(0, limit);
   }
 
   auditAndExportTree(): { relatorio: string; arvoreVisual: string } {

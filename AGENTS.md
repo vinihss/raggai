@@ -44,8 +44,8 @@ Repo: Bun + TypeScript. Plugin entry `dist/index.js` (built from `src/index.ts`)
 
 ## Execution flow
 - Agent invokes `/rag-memory` → plugin calls tool exports → container uses DI to wire adapters → orchestrator merges vector + graph results
-- REST API: `web-server.ts` → `http://localhost:3000` (`/api/status`, `/api/domains`, `/api/records`, `/api/graph`, `/api/search`, `/api/snapshots`, ...); UI in `src/web` (`:5173`).
-- CLI `raggai` (`bin/raggai`, `src/cli/`): domain management, OpenCode init/install, import/search/export with context/overlay.
+- REST API: `src/adapters/inbound/http/api-server.ts` (`startWebServer`, also serves the built UI from `src/web/dist` on the same port); root `web-server.ts` is the thin API-only entry. Run with `raggai ui` (see CLI below) → `http://127.0.0.1:3000` (`/api/status`, `/api/domains`, `/api/records`, `/api/graph`, `/api/search`, `/api/snapshots`, ...); UI in `src/web` (`:5173` in `--dev`).
+- CLI `raggai` (`bin/raggai`, `src/cli/`): domain management, OpenCode init/install, import/search/export with context/overlay, graph analytics, and `ui` (serves API + built UI together).
 
 ## Data & config (multi-domain)
 - Global: `~/.config/raggai/` (`config.toml`, `domains.toml`, `domains/<name>/{vector_store,graph_store.json}`, `cache/embeddings`, `versions/`).

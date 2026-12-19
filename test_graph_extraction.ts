@@ -142,8 +142,9 @@ check("rs: impl Trait for Type → implements", rs.some((f) => f.includes("Engin
 check("rs: supertrait → extends", rs.some((f) => f.includes("Runner|extends|Clone|inherit")));
 check("rs: fn defines", rs.some((f) => f.includes("engine|defines|build|symbol")));
 
-// --- code: unknown extension yields nothing ---
-check("code: unknown language yields no facts", adapter.extract(codeInput("anything", "/proj/x.yaml", "yaml")).facts.length === 0);
+// --- code: unknown extension yields no import/symbol/inherit facts (structure facts may exist) ---
+const unknown = adapter.extract(codeInput("anything", "/proj/x.yaml", "yaml")).facts;
+check("code: unknown language yields no code-symbol facts", !unknown.some((f) => ["import","symbol","inherit"].includes(String(f.method))));
 
 // --- diagnostics shape ---
 const res = adapter.extract(input("hello"));

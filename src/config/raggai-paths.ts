@@ -25,6 +25,9 @@ export interface GlobalConfig {
   excludeDirs?: string[];
   excludePatterns?: string[]; // regex strings matched against basename/path
   embeddingCache?: boolean;
+  searchMinScore?: number;
+  searchLimit?: number;
+  graphMinConfidence?: number;
 }
 
 export interface ProjectConfig {
@@ -34,6 +37,9 @@ export interface ProjectConfig {
   excludeDirs?: string[];
   excludePatterns?: string[];
   embeddingCache?: boolean;
+  searchMinScore?: number;
+  searchLimit?: number;
+  graphMinConfidence?: number;
 }
 
 export function getRaggaiHome(): string {
@@ -173,5 +179,8 @@ export function resolveContext(cwd?: string) {
   const excludeDirs = Array.from(new Set([...(globalCfg.excludeDirs||[]), ...(project?.config.excludeDirs||[])]));
   const excludePatterns = Array.from(new Set([...(globalCfg.excludePatterns||[]), ...(project?.config.excludePatterns||[])]));
   const embeddingCache = project?.config.embeddingCache ?? globalCfg.embeddingCache ?? true;
-  return { project, globalCfg, activeDomain, overlay: Array.from(new Set(overlay)), home: getRaggaiHome(), excludeDirs, excludePatterns, embeddingCache };
+  const searchMinScore = project?.config.searchMinScore ?? globalCfg.searchMinScore;
+  const searchLimit = project?.config.searchLimit ?? globalCfg.searchLimit;
+  const graphMinConfidence = project?.config.graphMinConfidence ?? globalCfg.graphMinConfidence;
+  return { project, globalCfg, activeDomain, overlay: Array.from(new Set(overlay)), home: getRaggaiHome(), excludeDirs, excludePatterns, embeddingCache, searchMinScore, searchLimit, graphMinConfidence };
 }
