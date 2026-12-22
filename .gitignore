@@ -1,11 +1,11 @@
 node_modules/
 *.node
+.env
 opencode.json
 opencode.json.bak*
 .opencode/
 graphify-out/
 data/
 
-# Build artifacts (keep only the plugin bundle tracked)
+# Build artifacts
 dist/*
-!dist/index.js
