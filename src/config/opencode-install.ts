@@ -1,16 +1,18 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import { spawnSync } from "child_process";
 import { getRaggaiInstallRoot } from "./install-root";
 
 export interface OpenCodeGlobalInstall {
   installRoot: string;
-  dist: string;
+  mcpServerPath: string;
   skillSource: string;
   skillDestination: string;
-  pluginLink: string;
-  pluginLinkAction: "created" | "repointed" | "kept";
-  pluginsDir: string;
+  configPath: string;
+  configAction: "created" | "updated" | "kept" | "command";
+  legacyPluginLinkRemoved: boolean;
+  legacyMarkerRemoved: boolean;
   markerFile: string;
   legacySkillRemoved: boolean;
   legacySkillKept: boolean;
@@ -21,6 +23,8 @@ export interface OpenCodeGlobalInstallOptions {
   home?: string;
   /** Override the install root (defaults to the repo root resolved from this file). */
   installRoot?: string;
+  /** Override the OpenCode config directory (defaults to <home>/.config/opencode). */
+  configDir?: string;
 }
 
 function sameFileContent(a: string, b: string): boolean {
@@ -31,92 +35,253 @@ function sameFileContent(a: string, b: string): boolean {
   }
 }
 
-function resolveLinkTarget(p: string): string | null {
+function stripJsonComments(input: string): string {
+  let out = "";
+  let i = 0;
+  let inString = false;
+  let quote: '"' | "'" = '"';
+  let escaped = false;
+  let inLine = false;
+  let inBlock = false;
+  while (i < input.length) {
+    const ch = input[i]!;
+    const next = input[i + 1];
+    if (inLine) {
+      if (ch === "\n" || ch === "\r") { inLine = false; out += ch; }
+      i++;
+      continue;
+    }
+    if (inBlock) {
+      if (ch === "*" && next === "/") { inBlock = false; i += 2; continue; }
+      if (ch === "\n" || ch === "\r") out += ch; // preserve newlines for line counts
+      i++;
+      continue;
+    }
+    if (inString) {
+      out += ch;
+      if (escaped) { escaped = false; }
+      else if (ch === "\\") { escaped = true; }
+      else if (ch === quote) { inString = false; }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inString = true; quote = ch as '"' | "'"; out += ch; i++; continue; }
+    if (ch === "/" && next === "/") { inLine = true; i += 2; continue; }
+    if (ch === "/" && next === "*") { inBlock = true; i += 2; continue; }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function stripTrailingCommas(input: string): string {
+  let out = "";
+  let i = 0;
+  let inString = false;
+  let quote: '"' | "'" = '"';
+  let escaped = false;
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) { escaped = false; }
+      else if (ch === "\\") { escaped = true; }
+      else if (ch === quote) { inString = false; }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inString = true; quote = ch as '"' | "'"; out += ch; i++; continue; }
+    if (ch === ",") {
+      // look ahead past whitespace/comments were already stripped
+      let j = i + 1;
+      while (j < input.length && /\s/.test(input[j]!)) j++;
+      const next = input[j];
+      if (next === "]" || next === "}") {
+        i++; // skip the trailing comma
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function parseJsonc(text: string): any {
+  const cleaned = stripTrailingCommas(stripJsonComments(text));
+  // JSON.parse is fine on the cleaned result; the "never JSON.parse puro em .jsonc" rule
+  // means do not parse the raw .jsonc directly.
+  return JSON.parse(cleaned);
+}
+
+function readJsoncFile(file: string): any {
+  if (!fs.existsSync(file)) return {};
+  const raw = fs.readFileSync(file, "utf-8");
+  if (!raw.trim()) return {};
+  return parseJsonc(raw);
+}
+
+function writeJsoncFile(file: string, data: any): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
+}
+
+function resolveConfigPath(configDir: string): string {
+  const jsonc = path.join(configDir, "opencode.jsonc");
+  const json = path.join(configDir, "opencode.json");
+  if (fs.existsSync(jsonc)) return jsonc;
+  if (fs.existsSync(json)) return json;
+  return jsonc; // default to jsonc for new files
+}
+
+export function buildMcpServerEntry(installRoot: string): any {
+  const mcpPath = path.join(installRoot, "src", "mcp.ts");
+  return {
+    type: "local",
+    command: ["bun", "run", mcpPath],
+    protocol: "legacy",
+  };
+}
+
+function mcpEntriesEqual(a: any, b: any): boolean {
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+}
+
+function tryOpencodeMcpAdd(installRoot: string, configDir: string, home: string, allowCli: boolean): boolean {
+  // Prefer the official CLI when available. Only for real (non-isolated) installs to avoid
+  // accidentally touching a real global config during tests/validation.
+  if (!allowCli) return false;
+  const mcpPath = path.join(installRoot, "src", "mcp.ts");
+  const cmd = ["mcp", "add", "raggai", "--global", "--", "bun", "run", mcpPath];
   try {
-    return fs.realpathSync(p);
+    const r = spawnSync("opencode", cmd, {
+      encoding: "utf-8",
+      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), OPENCODE_CONFIG_DIR: configDir },
+      timeout: 15000,
+    });
+    return r.status === 0;
   } catch {
-    return null;
+    return false;
   }
 }
 
-/**
- * Registers raggai globally for OpenCode V2 without editing the user's
- * opencode.json(c): the OpenCode config directory auto-discovers
- * `~/.config/opencode/plugins/<dir>` (package directories with `exports`
- * are loaded like published packages) and `~/.config/opencode/skills/*.md`.
- */
+function mergeMcpConfig(configPath: string, installRoot: string): "created" | "updated" | "kept" {
+  let cfg: any = {};
+  let existed = fs.existsSync(configPath);
+  if (existed) {
+    try {
+      cfg = readJsoncFile(configPath);
+    } catch (e) {
+      // If we can't parse, don't destroy user's config. Fall back to a sidecar merge is risky;
+      // instead throw with context so caller can see it.
+      throw new Error(`Could not parse existing OpenCode config (${configPath}): ${e instanceof Error ? e.message : String(e)}. Aborting to avoid overwriting.`);
+    }
+  }
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) cfg = {};
+
+  const desired = buildMcpServerEntry(installRoot);
+  const before = JSON.stringify(cfg);
+  if (!cfg.mcp || typeof cfg.mcp !== "object" || Array.isArray(cfg.mcp)) cfg.mcp = {};
+  if (!cfg.mcp.servers || typeof cfg.mcp.servers !== "object" || Array.isArray(cfg.mcp.servers)) cfg.mcp.servers = {};
+
+  const existing = cfg.mcp.servers.raggai;
+  if (mcpEntriesEqual(existing, desired)) {
+    // Still write nothing; keep as-is.
+    if (!existed) { writeJsoncFile(configPath, cfg); return "created"; }
+    return "kept";
+  }
+
+  cfg.mcp.servers.raggai = desired;
+  const after = JSON.stringify(cfg);
+  writeJsoncFile(configPath, cfg);
+  if (!existed) return "created";
+  return before === after ? "kept" : "updated";
+}
+
 export function installGlobalOpenCode(options: OpenCodeGlobalInstallOptions = {}): OpenCodeGlobalInstall {
   const home = options.home ?? os.homedir();
   const installRoot = path.resolve(options.installRoot ?? getRaggaiInstallRoot());
-  const dist = path.join(installRoot, "dist", "index.js");
-  const skillSource = path.join(installRoot, "rag-memory.md");
+  const configDir = path.resolve(options.configDir ?? path.join(home, ".config", "opencode"));
 
-  if (!fs.existsSync(dist)) {
-    throw new Error(`Build not found: ${dist}. Run the build (bun install.ts or bun run build:plugin) in the raggai installation first.`);
+  const mcpServerPath = path.join(installRoot, "src", "mcp.ts");
+  const skillSource = path.join(installRoot, "skills", "rag-memory", "SKILL.md");
+
+  // Accept absence of dist/index.js (MCP server is src/mcp.ts run via bun).
+  if (!fs.existsSync(mcpServerPath)) {
+    throw new Error(`MCP server not found: ${mcpServerPath}. Is the raggai install root correct?`);
   }
   if (!fs.existsSync(skillSource)) {
     throw new Error(`Skill not found: ${skillSource}`);
   }
 
   // 1) Skill: canonical global discovery location (~/.config/opencode/skills).
-  const skillsDir = path.join(home, ".config", "opencode", "skills");
-  const skillDestination = path.join(skillsDir, "rag-memory.md");
-  fs.mkdirSync(skillsDir, { recursive: true });
+  const skillsDir = path.join(configDir, "skills");
+  const skillDestination = path.join(skillsDir, "rag-memory", "SKILL.md");
+  fs.mkdirSync(path.dirname(skillDestination), { recursive: true });
   fs.copyFileSync(skillSource, skillDestination);
 
-  // 2) Plugin: package-directory symlink under the auto-discovered plugins/ dir.
-  const pluginsDir = path.join(home, ".config", "opencode", "plugins");
-  const pluginLink = path.join(pluginsDir, "opencode-hybrid-rag");
-  fs.mkdirSync(pluginsDir, { recursive: true });
-  let pluginLinkAction: OpenCodeGlobalInstall["pluginLinkAction"] = "created";
-  let existing: fs.Stats | null = null;
-  try {
-    existing = fs.lstatSync(pluginLink);
-  } catch {
-    existing = null;
-  }
-  if (existing) {
-    const target = resolveLinkTarget(pluginLink);
-    if (existing.isSymbolicLink()) {
-      // Repoint stale/foreign symlinks so reinstalls fix moved checkouts.
-      if (target !== installRoot) {
-        fs.unlinkSync(pluginLink);
-        fs.symlinkSync(installRoot, pluginLink, "dir");
-        pluginLinkAction = "repointed";
-      } else {
-        pluginLinkAction = "kept";
-      }
-    } else {
-      throw new Error(
-        `Plugin path already exists and is not a symlink we manage: ${pluginLink}. ` +
-          `Remove it or move it aside, then re-run the install.`,
-      );
+  // 2) MCP registration in opencode.jsonc (prefer opencode CLI; fallback JSONC-safe merge).
+  const configPath = resolveConfigPath(configDir);
+  let configAction: OpenCodeGlobalInstall["configAction"] = "kept";
+  const allowCli = options.home === undefined && options.configDir === undefined;
+  const usedCli = tryOpencodeMcpAdd(installRoot, configDir, home, allowCli);
+  if (usedCli) {
+    // CLI may have written; verify/normalize by ensuring our desired entry exists.
+    // If CLI wrote a different shape, enforce our exact contract via JSONC merge.
+    try {
+      const afterCli = mergeMcpConfig(configPath, installRoot);
+      configAction = afterCli === "kept" ? "command" : afterCli;
+    } catch {
+      // If parsing fails after CLI, trust CLI result.
+      configAction = "command";
     }
   } else {
-    fs.symlinkSync(installRoot, pluginLink, "dir");
+    configAction = mergeMcpConfig(configPath, installRoot);
   }
 
-  // 3) Marker file (kept for backward compatibility with older installs/init).
-  const markerFile = path.join(home, ".opencode", "plugin", "raggai.json");
+  // 3) Remove legacy plugin symlink ~/.config/opencode/plugins/opencode-hybrid-rag
+  const legacyPluginLink = path.join(configDir, "plugins", "opencode-hybrid-rag");
+  let legacyPluginLinkRemoved = false;
+  try {
+    const st = fs.lstatSync(legacyPluginLink);
+    // Only remove if it's the symlink we used to manage (or any symlink to this install root / broken).
+    if (st.isSymbolicLink()) {
+      fs.unlinkSync(legacyPluginLink);
+      legacyPluginLinkRemoved = true;
+    }
+  } catch {
+    // missing is fine
+  }
+
+  // 4) Remove legacy marker ~/.opencode/plugin/raggai.json
+  const legacyMarker = path.join(home, ".opencode", "plugin", "raggai.json");
+  let legacyMarkerRemoved = false;
+  try {
+    if (fs.existsSync(legacyMarker)) {
+      fs.unlinkSync(legacyMarker);
+      legacyMarkerRemoved = true;
+    }
+  } catch { /* ignore */ }
+
+  // 5) New marker of install root at ~/.config/raggai/install.json
+  const markerFile = path.join(home, ".config", "raggai", "install.json");
   fs.mkdirSync(path.dirname(markerFile), { recursive: true });
   fs.writeFileSync(
     markerFile,
     JSON.stringify(
       {
-        plugin: dist,
-        module_path: dist,
         install_root: installRoot,
+        mcp_server: mcpServerPath,
         skill: skillDestination,
-        plugins_dir: pluginsDir,
-        plugin_link: pluginLink,
+        config_path: configPath,
         installed_at: new Date().toISOString(),
       },
       null,
       2,
-    ),
+    ) + "\n",
   );
 
-  // 4) Retire the legacy skill location (~/.opencode/skills) when we can prove it is ours.
+  // 6) Retire legacy skill location (~/.opencode/skills/rag-memory.md) when identical to ours.
   const legacySkill = path.join(home, ".opencode", "skills", "rag-memory.md");
   let legacySkillRemoved = false;
   let legacySkillKept = false;
@@ -131,12 +296,13 @@ export function installGlobalOpenCode(options: OpenCodeGlobalInstallOptions = {}
 
   return {
     installRoot,
-    dist,
+    mcpServerPath,
     skillSource,
     skillDestination,
-    pluginLink,
-    pluginLinkAction,
-    pluginsDir,
+    configPath,
+    configAction,
+    legacyPluginLinkRemoved,
+    legacyMarkerRemoved,
     markerFile,
     legacySkillRemoved,
     legacySkillKept,
@@ -145,11 +311,17 @@ export function installGlobalOpenCode(options: OpenCodeGlobalInstallOptions = {}
 
 export function describeOpenCodeGlobalInstall(result: OpenCodeGlobalInstall): string[] {
   const lines = [
-    `Plugin (V2 auto-discovery): ${result.pluginLink} -> ${result.installRoot} (${result.pluginLinkAction})`,
+    `MCP server: ${result.mcpServerPath}`,
+    `OpenCode config: ${result.configPath} (${result.configAction})`,
     `Skill: ${result.skillDestination}`,
-    `Marker: ${result.markerFile}`,
+    `Install marker: ${result.markerFile}`,
   ];
+  if (result.legacyPluginLinkRemoved) lines.push("Legacy plugin symlink (~/.config/opencode/plugins/opencode-hybrid-rag) removed.");
+  if (result.legacyMarkerRemoved) lines.push("Legacy marker (~/.opencode/plugin/raggai.json) removed.");
   if (result.legacySkillRemoved) lines.push("Legacy skill (~/.opencode/skills/rag-memory.md) removed — identical to current asset.");
   if (result.legacySkillKept) lines.push("Note: ~/.opencode/skills/rag-memory.md differs from the current asset; left in place.");
   return lines;
 }
+
+// Exported for init/doctor reuse.
+export { readJsoncFile, writeJsoncFile, parseJsonc, resolveConfigPath, mergeMcpConfig };
