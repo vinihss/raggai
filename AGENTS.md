@@ -1,25 +1,42 @@
 # raggai — Hybrid Local RAG for Agents (OpenCode)
 
-Repo: Bun + TypeScript. Plugin entry `dist/index.js` (built from `src/index.ts`).
+Repo: Bun + TypeScript. MCP stdio server entrypoint: `src/mcp.ts` (run as `bun run <abs>/src/mcp.ts`; stdout reserved for JSON-RPC, logs to stderr). Legacy plugin bundle (`dist/index.js` / `src/index.ts`) may still exist in this checkout until final integration cleanup, but it is not the active integration path.
 
 ## Knowledge base playbook
 - `docs/knowledge-base-playbook.md` — how to build and maintain a lean KB with this tool: what belongs in memory vs. git, note structure that feeds the graph (predicates, confidence), domain strategy, periodic hygiene (`raggai graph`), note templates (decision/invariant/gotcha/runbook) and a 15-minute weekly review checklist. Read this before curating notes or advising on memory usage — the agent's memory is only as good as the notes behind it.
 
 ## Setup & rebuild
-- `bun install.ts` — Creates `data/`, runs `bun install`, builds the plugin (`bun run build:plugin`) and links `raggai` onto the user PATH (`~/.local/bin` → `bin/raggai`; `RAGGAI_BIN_DIR`/`XDG_BIN_HOME` override; `--no-path`/`--force` flags).
-- `bun run build:plugin` — Required after any `src/` change (externalizes `@opencode/plugin`, `@xenova/transformers`, `sharp`, `onnxruntime-node`, `@lancedb/lancedb`, which resolve from `node_modules`; commit `dist/index.js`).
-- **Never edit `dist/index.js` directly**; always rebuild from `src/`
+- `bun install.ts` — Creates `data/`, runs `bun install`, (re)builds the plugin bundle when present, and links `raggai` onto the user PATH (`~/.local/bin` → `bin/raggai`; `RAGGAI_BIN_DIR`/`XDG_BIN_HOME` override; `--no-path`/`--force` flags).
+- `bun run build:plugin` — Rebuilds the legacy plugin bundle after `src/` changes when that bundle is still in use (native/heavy deps such as `@xenova/transformers`, `sharp`, `onnxruntime-node`, `@lancedb/lancedb` remain external and resolve from `node_modules`).
 
-## OpenCode plugin registration
-- `bun install-opencode.ts` — Registers plugin + skill globally (no `system.prompt` copy), via `installGlobalOpenCode()` (`src/config/opencode-install.ts`)
-  - Symlinks the package into the auto-discovered global plugins dir: `~/.config/opencode/plugins/opencode-hybrid-rag` → install root (OpenCode V2 loads local package directories like published packages; a path to a single file is skipped)
-  - Copies `rag-memory.md` → `~/.config/opencode/skills/rag-memory.md` (auto-discovered by V2)
-  - Writes `~/.opencode/plugin/raggai.json` (marker, backward compat) and removes the identical legacy skill at `~/.opencode/skills/rag-memory.md`
-- The plugin is an OpenCode **V2** server part (`dist/index.js` default-exports `Plugin.define({ id: "raggai", setup })` from `@opencode/plugin`; tools registered via `ctx.tool.transform`). Requires OpenCode V2 (validated on v2.2.7).
+## OpenCode MCP registration (v2)
+- `raggai opencode install` — global registration (MCP server + skill), no prompt content copied.
+- `raggai init opencode [--domain <name>]` — per-project setup: `.raggai/config.toml` + `opencode.json` MCP entry.
+- Config shape (project or global):
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "raggai": {
+        "type": "local",
+        "command": ["bun", "run", "<abs>/src/mcp.ts"],
+        "protocol": "legacy"
+      }
+    }
+  }
+}
+```
+
+- Use `"disabled"` (not `"enabled"`) to disable a server. Server name `raggai` => tools appear as `raggai_<tool>` (Code Mode: `tools.raggai.<tool>`).
+- Skill: `skills/rag-memory/SKILL.md` (id `rag-memory`, frontmatter name+description only) documents the 5 tools.
+- OpenCode global config is `$XDG_CONFIG_HOME/opencode` (or `~/.config/opencode`); `HOME` alone does NOT isolate it. For tests/installs use isolated `RAGGAI_HOME`/`XDG_CONFIG_HOME`/`RAGGAI_BIN_DIR` under `/tmp`.
 
 ## Validation & maintenance
-- `bun test_rag.ts` — Validates embeddings + LanceDB (proven: ~19% confidence search)
-- `bun reset_indexes.ts` — Clears `data/vector_store/`, `data/test_store/`, `data/graph_store.json`
+- `bun test tests/hybrid.test.ts` — chunking (TS/JS/PY/GO/RS/MD), graph insert/query, hybrid PT search, reindex idempotency (isolated `RAGGAI_HOME`).
+- `bun test src/adapters/outbound/graphology/json-graph.adapter.test.ts` — graph adapter behavior/atomic save expectations.
+- `bun test_graph_extraction.ts` — extraction regression checks.
+- `bun reset_indexes.ts` — clears legacy `data/` indexes (do not use against real global home during tests).
 
 ## Data directories
 - `data/vector_store/` — LanceDB embeddings persistence
@@ -32,20 +49,20 @@ Repo: Bun + TypeScript. Plugin entry `dist/index.js` (built from `src/index.ts`)
 - `adapters/` — tech-specific implementations (LanceDB, Xenova/Transformers, Graphology/JSON, plugin-handlers, Express)
 - `config/container.ts` — Manual DI (Vanilla, no container); **never couple to LanceDB/Graphology directly**; go through ports
 
-## Plugin tools (exported from `dist/index.js`)
-- `consult_memory_personal` — Hybrid search: vector (LanceDB) + graph (keywords)
-- `memorize_personal_fact` — Stores structured fact + text in vector
-- `import_markdown_notes` — .md ingestion with 25-word overlap + auto graph extraction
-- `index_local_codebase` — Indexes source code (TS, JS, PY, GO, RS, JSON/YAML/CSS)
-- `search_semantic_codebase` — Pre-LLM filter: semantic code search via cosine
-- `audit_and_visualize_graph` — Cleans orphan nodes + structured tree report
-- `export_visual_graph_map` — Exports interactive 2D HTML map (groups by color)
-- `reset_local_memory` — Deletes all indexes (Vector + Graph); requires `confirm: true`
+## MCP tools (stdio server, 5)
+
+Exposed by `src/mcp.ts` (server name `raggai`, invoked as `raggai_<tool>`):
+
+1. `rag_search({ query: string, keywords?: string[], scope?: "all"|"code"|"notes", limit?: number, minScore?: number, domain?: string })`
+2. `rag_save({ rawText: string, entity?: string, relation?: string, target?: string, domain?: string })`
+3. `rag_ingest({ targetPath: string, mode?: "notes"|"code"|"auto", force?: boolean, extractStructure?: boolean, emitStructure?: boolean, emitDir?: string, domain?: string })`
+4. `rag_graph_inspect({ action?: "audit"|"export_html", domain?: string })`
+5. `rag_reset({ confirm: boolean, domain?: string })` — `confirm=true` required, domain-scoped.
 
 ## Execution flow
-- Agent invokes `/rag-memory` → plugin calls tool exports → container uses DI to wire adapters → orchestrator merges vector + graph results
+- OpenCode starts the configured local MCP server (`bun run <abs>/src/mcp.ts`) over stdio; tools execute via DI container/adapters and merge vector + graph results.
 - REST API: `src/adapters/inbound/http/api-server.ts` (`startWebServer`, also serves the built UI from `src/web/dist` on the same port); root `web-server.ts` is the thin API-only entry. Run with `raggai ui` (see CLI below) → `http://127.0.0.1:3000` (`/api/status`, `/api/domains`, `/api/records`, `/api/graph`, `/api/search`, `/api/snapshots`, ...); UI in `src/web` (`:5173` in `--dev`).
-- CLI `raggai` (`bin/raggai`, `src/cli/`): domain management, OpenCode init/install, import/search/export with context/overlay, graph analytics, and `ui` (serves API + built UI together).
+- CLI `raggai` (`bin/raggai`, `src/cli/`): domain management, OpenCode init/install, search/import(ingest alias)/export(export-graph alias)/graph/reset, context/overlay, graph analytics, and `ui` (serves API + built UI together).
 
 ## Data & config (multi-domain)
 - Global: `~/.config/raggai/` (`config.toml`, `domains.toml`, `domains/<name>/{vector_store,graph_store.json}`, `cache/embeddings`, `versions/`).
@@ -88,7 +105,7 @@ Roadmap: Phase 5 = opt-in model-assisted extraction (validated JSON, thresholds)
 3. **Incremental/orphans/vector performance**: make physical cleanup of stale/orphan **vectors** in LanceDB robust (beyond best-effort) and safe reindexing. Graph-side stale-fact pruning by source is done (`removeFactsBySource` since Phase 1); vector-side deletion and per-stage metrics are the remaining work. (Reindexing-safety part progressed 2026-11-11: `walkCodeFiles` no longer indexes `.md` — the notes/code pipelines were silently deleting each other's chunks of the same path; `deleteByPath` in LanceDB honors SQL deletes and a `countRows(predicate)` check confirms totals after plain imports. Note: one incremental `raggai import` run was observed to hang with no output for ~5 min and was SIGTERMed by timeout; the underlying delete+embed+save steps probe in ms and it did not reproduce — not yet root-caused, watch for it.)
 4. **Multi-domain UI/API management** (done): `/api/records` honors server-side `type`/`q` filters (LanceDB `where()` + `countRows(predicate)` with bounded JS fallback) and reports a truthful `total` (`null` when unknown) instead of a bogus `offset+rows` estimate; `/api/status` reports `project: { dir, domain }` alongside the active domain/overlay. UI: shared `Notice` component (inline success/error/info banners, `role="status"`) replaces native `confirm()`/`alert()`; `RecordsPage` has a filter bar (type select + text-contains, Enter applies, active-filter chips, server-side filtering, `Page X of Y`, Prev/Next disabled from real totals); `App` header shows a Context strip (overlay domain pills, active highlighted, plus project/global pill); `Dashboard` shows overlay totals (Σ vector/nodes/edges across `domainsStats`) and a per-domain summary; `SearchPage` reports which domains were searched after a search; `SnapshotPanel` uses a two-step inline rollback confirm with result notices; `GraphPage` buttons have per-action loading states and an export success notice. (Done 2026-11-11 — verified live via API curl + Playwright: code filter → 218, code+LanceDB → 8, overlay totals 322/203/245, no JS errors.)
 5. **Multi-domain snapshots/versioning**: domain-scoped snapshot/restore with scope/confirmations and consistent CLI/UI/API integration.
-6. **Fully autonomous global distribution** (done 2026-11-12): `bun install.ts` links the CLI onto the user PATH (`~/.local/bin/raggai` → repo `bin/raggai`, `RAGGAI_BIN_DIR`/`XDG_BIN_HOME` override, `--no-path`/`--force`) and rebuilds with externals; the plugin bundle (246 KB) no longer inlines native deps. `sharp` overridden to `^0.35.5` tree-wide (bun blocks the nested 0.32.6 install script — fresh installs produced a broken sharp; 0.35.x ships prebuilt `@img/*` binaries). `opencode install` registers the plugin in the auto-discovered global `plugins/` dir + the canonical global skill location, no `opencode.json(c)` edit; `init` now writes a **directory** `plugins` entry (file paths are skipped by V2). Verified in an isolated clean environment (fresh copy, isolated `HOME` + `XDG_CONFIG_HOME` — note: `HOME` alone does NOT isolate OpenCode's global config; it resolves via the passwd db unless `XDG_CONFIG_HOME` is set): install → build → doctor/import/search/graph → global registration → isolated service log shows `loading plugin id=…/plugins/opencode-hybrid-rag entrypoint=file:///…/dist/index.js` with no errors; project-local directory `plugins` entry also verified live (plugin reloaded and the session's tool catalog gained the 8 raggai tools). Caveats: `opencode plugin list` does not show local directory plugins; OpenCode's global config is shared unless `XDG_CONFIG_HOME` is overridden.
+6. **Fully autonomous global distribution** (done 2026-11-12): `bun install.ts` links the CLI onto the user PATH (`~/.local/bin/raggai` → repo `bin/raggai`, `RAGGAI_BIN_DIR`/`XDG_BIN_HOME` override, `--no-path`/`--force`) and rebuilds with externals; native/heavy deps remain external. `sharp` overridden to `^0.35.5` tree-wide. `opencode install/init` now target the MCP registration + skill flow (see above); legacy plugin-bundle loading notes from earlier validation are historical. For any install test, isolate `RAGGAI_HOME`/`XDG_CONFIG_HOME`/`RAGGAI_BIN_DIR` under `/tmp`.
 7. **E2E and OpenCode integration**: full external tests (`init` → `import` → `search` → plugin/OpenCode/UI) covering global vs local, project context, overlay, and write isolation.
 8. **Graph extraction pipeline — remaining phases** (Phases 1–4 done, see section above):
    - Phase 5: opt-in model-assisted extraction (`rules` default; `hybrid`/`llm` behind config), schema-validated JSON output, thresholds, selective scope, budget/timeout limits.

@@ -309,8 +309,21 @@ export class JsonGraphAdapter implements GraphStorePort {
 
   private save() {
     ensureDomain(this.domain, this.domain === "global" ? "global" : "custom");
-    fs.mkdirSync(path.dirname(this.graphFile), { recursive: true });
-    fs.writeFileSync(this.graphFile, JSON.stringify(this.graph.export(), null, 2));
+    const dir = path.dirname(this.graphFile);
+    fs.mkdirSync(dir, { recursive: true });
+    const payload = JSON.stringify(this.graph.export(), null, 2);
+    const tmp = path.join(dir, `.${path.basename(this.graphFile)}.${process.pid}.${Date.now()}.tmp`);
+    try {
+      fs.writeFileSync(tmp, payload, "utf-8");
+      fs.renameSync(tmp, this.graphFile);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw err;
+    }
   }
   private load() {
     if (fs.existsSync(this.graphFile)) {
