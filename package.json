@@ -16,8 +16,7 @@
     "skills",
     "README.md",
     "AGENTS.md",
-    "install.ts",
-    "install-opencode.ts"
+    "install.ts"
   ],
   "dependencies": {
     "@lancedb/lancedb": "^0.11.0",
