@@ -9,8 +9,8 @@
 - **Global + project config (TOML)**:
   - Global: `~/.config/raggai/` (`config.toml`, `domains.toml`, `domains/<name>/{vector_store,graph_store.json}`, `cache/embeddings`, `versions/`)
   - Project: `.raggai/config.toml` (`domain`, `include` overlay, exclusions, `embeddingCache`)
-- **CLI (`raggai`)**: domain management, OpenCode install/init, search/import/export, diagnostics.
-- **OpenCode integration**: plugin (`dist/index.js`) + skill (`rag-memory.md`) with hybrid memory tools.
+- **CLI (`raggai`)**: domain management, OpenCode install/init, search/import/reset/export-graph, diagnostics.
+- **OpenCode MCP integration**: local stdio MCP server (`src/mcp.ts`, run with `bun run <abs>/src/mcp.ts`) + skill (`skills/rag-memory/SKILL.md`) exposing 5 `raggai_*` tools.
 - **Web UI + API**: domain-aware dashboard, search, records browser, graph view/audit/export, snapshots (`web-server.ts` + `src/web`).
 
 ## Architecture
@@ -40,9 +40,36 @@ bun install.ts
 bun test_graph_extraction.ts
 ```
 
-- `bun install.ts`: prepares `data/`, installs dependencies, builds the plugin (`dist/index.js`) and links the CLI onto your user PATH (`~/.local/bin/raggai` → `bin/raggai`; override with `RAGGAI_BIN_DIR` or `XDG_BIN_HOME`; `--no-path` to skip, `--force` to replace a foreign `raggai` file; warns when the bin dir is not on `PATH`). Works from any cwd afterwards.
-- `bun run build:plugin`: rebuild the plugin after `src/` changes (`@opencode/plugin`, `@xenova/transformers`, `sharp`, `onnxruntime-node`, `@lancedb/lancedb` are external and resolve from `node_modules`).
+- `bun install.ts`: prepares `data/`, installs dependencies, builds the plugin bundle and links the CLI onto your user PATH (`~/.local/bin/raggai` → `bin/raggai`; override with `RAGGAI_BIN_DIR` or `XDG_BIN_HOME`; `--no-path` to skip, `--force` to replace a foreign `raggai` file; warns when the bin dir is not on `PATH`). Works from any cwd afterwards.
+- `bun run build:plugin`: rebuild the plugin bundle after `src/` changes (native/heavy deps such as `@xenova/transformers`, `sharp`, `onnxruntime-node`, `@lancedb/lancedb` remain external and resolve from `node_modules`).
 - Curating agent memory? Read [`docs/knowledge-base-playbook.md`](docs/knowledge-base-playbook.md) — note structure that feeds the graph, domain strategy, hygiene, a 15-minute weekly review, and what belongs in the KB vs. git.
+
+### OpenCode (MCP) registration
+
+The MCP entrypoint is the local stdio server at `<installRoot>/src/mcp.ts` (run as `bun run <abs>/src/mcp.ts`, stdout reserved for JSON-RPC).
+
+```bash
+raggai opencode install          # global: registers MCP server + skill (isolated by XDG_CONFIG_HOME)
+raggai init opencode --domain <name>  # per-project .raggai/config.toml + opencode.json mcp.servers.raggai
+```
+
+Project/global OpenCode config (v2) shape:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "raggai": {
+        "type": "local",
+        "command": ["bun", "run", "<abs>/src/mcp.ts"],
+        "protocol": "legacy"
+      }
+    }
+  }
+}
+```
+
+Use `"disabled"` (not `"enabled"`) to turn a server off. The server name is `raggai`, so tools appear as `raggai_<tool>` (Code Mode: `tools.raggai.<tool>`).
 
 ## CLI
 
@@ -57,14 +84,18 @@ raggai opencode install
 raggai init opencode [--domain <name>]
 raggai search "<query>" [--domain <name>] [--domains a,b] [--limit N] [--json]
 raggai import <path> [--domain <name>] [--mode notes|code|auto] [--force]
+raggai ingest <path> [--domain <name>] [--mode notes|code|auto] [--force]   # alias de import
 raggai export <name|all> [--format json|md|graph-html|audit|bundle] [--out <path>]
+raggai export-graph <name|all> [--out <path>]                                # alias de export --format graph-html
 raggai graph <name> [--domain <name>] [--json]
+raggai reset [--domain <name>] --confirm                                     # limpa domínio ativo (vetores+grafo+manifest)
 raggai ui [--port N] [--host H] [--dev] [--ui-port N] [--open] [--build]
 ```
 
 Notes:
-- `import` supports incremental indexing (hash manifest), configurable exclusions/sensitive-file filtering, batched embeddings, and orphan pruning (best-effort vector cleanup).
+- `import`/`ingest` support incremental indexing (hash manifest), configurable exclusions/sensitive-file filtering, batched embeddings, and orphan pruning (best-effort vector cleanup).
 - `search` can run over an overlay of domains and reports timing/cache stats.
+- `reset` is destructive and domain-scoped; it requires `--confirm` and never wipes all domains silently.
 
 ## Use cases — this repository indexed as the `raggai` domain
 
@@ -174,42 +205,50 @@ $ curl -s 'http://localhost:3000/api/records?domain=raggai&type=code&q=LanceDB&l
 
 Web UI highlights: **Dashboard** (per-domain counts + overlay totals), **Records** (`type`/text filters, `Page X of Y` pagination), **Graph** (vis-network render — click any relation or node to open the details panel: relation/confidence/provenance with source paths and evidence, or node degree/in-out/neighbors with all edges passing through it; Audit + export available from the same tab), **Search** (overlay toggle, domains searched), **Context strip** (overlay pills + project pill), **Snapshots** (inline two-step rollback confirm). Note: the Graph tab loads vis-network from the unpkg CDN at runtime (requires network access); the rest of the UI works offline.
 
-## OpenCode integration
+## OpenCode integration (MCP)
 
-Requires **OpenCode V2** (validated against v2.2.7). The plugin is a V2 server part (`Plugin.define({ id: "raggai", setup })`, tools registered via `ctx.tool.transform`; `@opencode/plugin` is external and resolved from `node_modules`).
+Requires **OpenCode V2**. The integration is a local MCP stdio server (`src/mcp.ts`, `McpServer` + `StdioServerTransport`) started by OpenCode as:
 
-```bash
-raggai opencode install   # global registration (no prompt content copied)
-raggai init opencode --domain <project-domain>   # per-project setup
+```json
+{
+  "mcp": {
+    "servers": {
+      "raggai": {
+        "type": "local",
+        "command": ["bun", "run", "<abs>/src/mcp.ts"],
+        "protocol": "legacy"
+      }
+    }
+  }
+}
 ```
 
-`opencode install` registers the plugin **without editing your `opencode.json(c)`**:
-- symlinks this package into the auto-discovered plugins directory: `~/.config/opencode/plugins/opencode-hybrid-rag` → the install root (package directories with `exports` load like published packages),
-- copies the skill to `~/.config/opencode/skills/rag-memory.md` (auto-discovered; flat `.md` files at the source root are valid skills),
-- refreshes `~/.opencode/plugin/raggai.json` (kept for backward compatibility) and removes the identical legacy skill at `~/.opencode/skills/rag-memory.md`.
+- stdout is reserved for JSON-RPC (never `console.log`); logs go to stderr.
+- Use `"disabled"` (not `"enabled"`) to disable a server.
+- Server name `raggai` means tools are exposed as `raggai_<tool>` (Code Mode: `tools.raggai.<tool>`).
 
-Restart OpenCode afterwards (or `opencode service restart`). `opencode plugin list` prints "No plugins found" for local directory plugins — it only reflects package-managed installs; local plugins still load (watch the server log for `loading plugin`).
+```bash
+raggai opencode install                    # global registration (MCP + skill), isolated by XDG_CONFIG_HOME
+raggai init opencode --domain <project>    # per-project .raggai/config.toml + opencode.json mcp.servers.raggai
+```
 
-`init opencode` configures the current project: slug domain + `.raggai/config.toml` (`include: [<domain>, "global"]`) and an `opencode.json` whose `plugins` entry points at the **install root directory** (a path to a single file is skipped by V2 — earlier versions of this tool wrote `dist/index.js` and it was silently not loaded). With no global install it also drops the skill into `.opencode/skills/rag-memory.md` (project auto-discovery).
+`opencode install` registers globally without copying prompt content: it writes the MCP server entry and the skill (`skills/rag-memory/SKILL.md`, id `rag-memory`) into the OpenCode config locations used by v2. `init opencode` configures the current project (slug domain + `.raggai/config.toml` with `include: [<domain>, "global"]` and the project `opencode.json` MCP entry). Restart OpenCode after registration.
 
 Notes:
-- OpenCode's global config directory is `~/.config/opencode` (or `$XDG_CONFIG_HOME/opencode`); the shell `HOME` alone does **not** isolate it — use `XDG_CONFIG_HOME` for isolated test runs.
-- Both `plugins/` (package symlink) and a project `opencode.json` `plugins: ["<absolute dir>"]` entry were verified to load the plugin (see the commit log for the clean-environment validation).
+- OpenCode's global config resolves via `$XDG_CONFIG_HOME/opencode` (or `~/.config/opencode`); `HOME` alone does **not** isolate it — set `XDG_CONFIG_HOME` for isolated test runs.
+- Never run installer/reset/import against real `~/.config/raggai`, `~/.config/opencode`, or `~/.local/bin` during tests; isolate with `RAGGAI_HOME`/`XDG_CONFIG_HOME`/`RAGGAI_BIN_DIR` under `/tmp`.
 
-## Plugin tools
+## MCP tools (5)
 
-Exported from `dist/index.js` (domain/context aware):
+Exposed by the `raggai` MCP server (names below; invoked as `raggai_<name>`):
 
-| Tool | Purpose |
-|---|---|
-| `consult_memory_personal` | Hybrid search (vector + graph) across overlay domains |
-| `memorize_personal_fact` | Store text and optional structured fact in active domain |
-| `import_markdown_notes` | Import `.md` notes with chunk overlap and graph extraction |
-| `index_local_codebase` | Incremental codebase indexing into active domain |
-| `search_semantic_codebase` | Semantic code search across overlay domains |
-| `audit_and_visualize_graph` | Audit graph and produce structured report/tree |
-| `export_visual_graph_map` | Export interactive HTML graph map |
-| `reset_local_memory` | Clear active domain indexes (requires `confirm: true`) |
+| Tool | Parameters (exact) | Purpose |
+|---|---|---|
+| `rag_search` | `{ query: string, keywords?: string[], scope?: "all"|"code"|"notes", limit?: number, minScore?: number, domain?: string }` | Hybrid search (vector + graph) over overlay domains |
+| `rag_save` | `{ rawText: string, entity?: string, relation?: string, target?: string, domain?: string }` | Store text and optional structured fact in the active domain |
+| `rag_ingest` | `{ targetPath: string, mode?: "notes"|"code"|"auto", force?: boolean, extractStructure?: boolean, emitStructure?: boolean, emitDir?: string, domain?: string }` | Incremental ingestion (notes/code) with graph extraction |
+| `rag_graph_inspect` | `{ action?: "audit"|"export_html", domain?: string }` | Audit graph / export interactive HTML map |
+| `rag_reset` | `{ confirm: boolean, domain?: string }` | Clear active domain indexes (**requires `confirm: true`**, domain-scoped) |
 
 ## Web UI & API
 
@@ -228,14 +267,14 @@ bundle is missing it keeps the API up and tells you to run `raggai ui --build`
 Main API endpoints:
 - `/api/status`, `/api/domains`, `/api/records`, `/api/search`, `/api/graph`, `/api/graph/audit`, `/api/graph/export`, `/api/snapshots`, `/api/snapshot`, `/api/rollback`
 
-## Current status (multi-domain / CLI / Web UI)
+## Current status (multi-domain / CLI / Web UI / MCP)
 
 - **Global storage**: `~/.config/raggai/` with `config.toml`, `domains.toml`, per-domain stores, embedding cache, and global versions/snapshots.
-- **Project config**: `.raggai/config.toml` (`domain`, `include`/overlay, exclusions) and OpenCode integration via `opencode.json`/plugin+skill.
-- **CLI `raggai`**: `doctor`, domain management, OpenCode install/init, search/import/export, context/overlay resolution, incremental hash manifests, configurable exclusions, and timing/cache metrics.
-- **Core/Plugin**: per-domain ports/adapters, vector+graph overlay search, writes to active domain, persistent embedding cache with batching, and best-effort stale/orphan vector cleanup.
+- **Project config**: `.raggai/config.toml` (`domain`, `include`/overlay, exclusions) and OpenCode integration via `opencode.json` (`mcp.servers.raggai`) + skill.
+- **CLI `raggai`**: `doctor`, domain management, OpenCode install/init, search/import(ingest)/export(export-graph)/graph/reset, context/overlay resolution, incremental hash manifests, configurable exclusions, and timing/cache metrics.
+- **Core/MCP server**: per-domain ports/adapters, vector+graph overlay search, writes to active domain, persistent embedding cache with batching, and best-effort stale/orphan vector cleanup. The stdio MCP server (`src/mcp.ts`) exposes the 5 contracted `rag_*` tools.
 - **Web UI + API**: dashboard, search, records, graph, and snapshots with domain selection, real counts (vector/graph), overlay totals, overlay/context indicators, action feedback notices, and filtered/paginated records (server-side `type`/text filters with truthful totals).
-- **Graph extraction pipeline (Phases 1–4)**: enriched fact model (`confidence`, `method`, `sourcePath`, `sourceHash`, `evidence`) persisted as edge provenance; `GraphStorePort` gained `upsertFacts` (merge/dedupe by subject × predicate × object, cross-source evidence accumulation) and `removeFactsBySource` (prune stale facts on reindex/delete, orphan-node cleanup); extraction runs through `GraphExtractionPort` with deterministic markdown rules — legacy line parity, plus frontmatter keys, bullets under predicate headings, wikilinks/local markdown links (`<doc> references <Target>`), and simple tables; predicates are normalized onto a canonical vocabulary with an alias map. Import output and plugin tools report fact metrics (`facts/created/merged/rejected/pruned`). `raggai import --force` re-extracts unchanged files. Code extraction (Phase 3: ES/Python/Go/Rust imports, symbol definitions, extends/implements — e.g. `XenovaAdapter implements EmbeddingPort`) is implemented behind the same port; graph analytics (`raggai graph <name>`, Phase 4) expose nodes/edges, facts by method/predicate/confidence, orphans, most-connected nodes, and a confidence histogram as JSON. Model-assisted enrichment will be strictly opt-in (Phase 5).
+- **Graph extraction pipeline (Phases 1–4)**: enriched fact model (`confidence`, `method`, `sourcePath`, `sourceHash`, `evidence`) persisted as edge provenance; `GraphStorePort` gained `upsertFacts` (merge/dedupe by subject × predicate × object, cross-source evidence accumulation) and `removeFactsBySource` (prune stale facts on reindex/delete, orphan-node cleanup); extraction runs through `GraphExtractionPort` with deterministic markdown rules — legacy line parity, plus frontmatter keys, bullets under predicate headings, wikilinks/local markdown links (`<doc> references <Target>`), and simple tables; predicates are normalized onto a canonical vocabulary with an alias map. Import output and plugin/MCP tools report fact metrics (`facts/created/merged/rejected/pruned`). `raggai import --force` re-extracts unchanged files. Code extraction (Phase 3: ES/Python/Go/Rust imports, symbol definitions, extends/implements — e.g. `XenovaAdapter implements EmbeddingPort`) is implemented behind the same port; graph analytics (`raggai graph <name>`, Phase 4) expose nodes/edges, facts by method/predicate/confidence, orphans, most-connected nodes, and a confidence histogram as JSON. Model-assisted enrichment will be strictly opt-in (Phase 5).
 
 ## Pending items (roadmap)
 
@@ -247,7 +286,7 @@ Main API endpoints:
 4. ~~**Multi-domain UI/API management**~~ — **done**: server-side `type`/`text` filters on `/api/records` with truthful totals; header Context strip (overlay pills + project pill); Dashboard overlay totals; inline action feedback (Notice) replacing native alerts/confirms; `Page X of Y` pagination with real totals; `project` context in `/api/status`.
 5. **Multi-domain snapshots/versioning**
    - Evolve to domain-scoped snapshot/restore for the new model (`~/.config/raggai/domains/*`) with safe confirmations, selectable scope, and consistent CLI/UI/API integration.
-6. ~~**Fully autonomous global distribution**~~ — **done**: `bun install.ts` links the CLI onto the user PATH (`~/.local/bin/raggai` → repo `bin/raggai`, honors `RAGGAI_BIN_DIR`/`XDG_BIN_HOME`, `--no-path`/`--force`; verified `raggai doctor` from cwd=`/`). Runs autonomously outside the repo (native deps externalized from the plugin bundle; sharp overridden to `^0.35.5` because bun blocks the 0.32.x install script). Validated in a clean environment (fresh copy, isolated `HOME`/`XDG_CONFIG_HOME`): install → build (246 KB bundle) → `doctor` → `import` (1 chunk, 3 graph facts) → `search` (45.8% hit) → `graph` (confidence histogram) → `opencode install` (global plugin symlink auto-discovered — isolated service log: `loading plugin id=…/plugins/opencode-hybrid-rag entrypoint=file:///…/dist/index.js`, no errors) → `init opencode` (project `opencode.json` with directory `plugins` entry). Plugin itself verified loading V2-side with tools registered (`ctx.tool.transform`; 8 tools).
+6. ~~**Fully autonomous global distribution**~~ — **done**: `bun install.ts` links the CLI onto the user PATH (`~/.local/bin/raggai` → repo `bin/raggai`, honors `RAGGAI_BIN_DIR`/`XDG_BIN_HOME`, `--no-path`/`--force`). Runs autonomously outside the repo (native/heavy deps externalized from the bundle; sharp overridden to `^0.35.5` because bun blocks the 0.32.x install script). Validated in a clean isolated environment (`RAGGAI_HOME`/`XDG_CONFIG_HOME`): install → doctor/import/search/graph and MCP/OpenCode registration flow. (Historical validation notes referenced the legacy plugin bundle; active integration is the MCP server + `opencode install/init`.)
 7. **E2E and OpenCode integration**
    - Full external end-to-end tests: `init` → `import` → `search` → plugin/OpenCode and UI, covering global vs local, project context, overlay, and write isolation.
 8. **Graph extraction pipeline — remaining phases**
