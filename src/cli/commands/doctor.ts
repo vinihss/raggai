@@ -3,12 +3,13 @@ import * as path from "path";
 import * as os from "os";
 import { getRaggaiHome, bootstrapDefaults, loadDomainsRegistry, getDomainsRegistryPath, getGlobalConfigPath, resolveContext, getDomainDir } from "../../config/raggai-paths";
 import { getRaggaiInstallRoot, resolveRaggaiAsset } from "../../config/install-root";
-import { parseJsonc } from "../../config/opencode-install";
+import { getOpenCodeConfigDir, parseJsonc } from "../../config/opencode-install";
 
 function checkMcpRegistration(home: string, projectDir: string): { ok: boolean; detail: string } {
+  const configDir = getOpenCodeConfigDir(home);
   const candidates = [
-    path.join(home, ".config", "opencode", "opencode.jsonc"),
-    path.join(home, ".config", "opencode", "opencode.json"),
+    path.join(configDir, "opencode.jsonc"),
+    path.join(configDir, "opencode.json"),
     path.join(projectDir, "opencode.jsonc"),
     path.join(projectDir, "opencode.json"),
   ];
@@ -29,7 +30,7 @@ function checkMcpRegistration(home: string, projectDir: string): { ok: boolean; 
 
 function checkSkill(home: string, projectDir: string): { ok: boolean; detail: string } {
   const candidates = [
-    path.join(home, ".config", "opencode", "skills", "rag-memory", "SKILL.md"),
+    path.join(getOpenCodeConfigDir(home), "skills", "rag-memory", "SKILL.md"),
     path.join(projectDir, ".opencode", "skills", "rag-memory", "SKILL.md"),
     // legacy
     path.join(home, ".opencode", "skills", "rag-memory.md"),

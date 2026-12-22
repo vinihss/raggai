@@ -3,14 +3,16 @@ import * as path from "path";
 import * as os from "os";
 import { bootstrapDefaults, ensureDomain, saveProjectConfig, slugifyDomainName } from "../../config/raggai-paths";
 import { getRaggaiInstallRoot, resolveRaggaiAsset } from "../../config/install-root";
-import { buildMcpServerEntry, mergeMcpConfig, parseJsonc } from "../../config/opencode-install";
+import { buildMcpServerEntry, getOpenCodeConfigDir, mergeMcpConfig, parseJsonc } from "../../config/opencode-install";
+import { getRaggaiHome } from "../../config/raggai-paths";
 
 function hasGlobalOpenCodeInstall(home = os.homedir()) {
   // New marker or a config that already registers the MCP server.
-  const marker = path.join(home, ".config", "raggai", "install.json");
+  const marker = path.join(getRaggaiHome(), "install.json");
   if (fs.existsSync(marker)) return true;
-  const configJsonc = path.join(home, ".config", "opencode", "opencode.jsonc");
-  const configJson = path.join(home, ".config", "opencode", "opencode.json");
+  const configDir = getOpenCodeConfigDir(home);
+  const configJsonc = path.join(configDir, "opencode.jsonc");
+  const configJson = path.join(configDir, "opencode.json");
   for (const p of [configJsonc, configJson]) {
     if (!fs.existsSync(p)) continue;
     try {
@@ -21,14 +23,14 @@ function hasGlobalOpenCodeInstall(home = os.homedir()) {
   // Legacy markers
   const legacy = [
     path.join(home, ".opencode", "plugin", "raggai.json"),
-    path.join(home, ".config", "opencode", "plugins", "opencode-hybrid-rag"),
+    path.join(getOpenCodeConfigDir(home), "plugins", "opencode-hybrid-rag"),
   ];
   return legacy.some((p) => fs.existsSync(p));
 }
 
 function globalInstallRootFromMarker(home = os.homedir()): string | null {
   for (const marker of [
-    path.join(home, ".config", "raggai", "install.json"),
+    path.join(getRaggaiHome(), "install.json"),
     path.join(home, ".opencode", "plugin", "raggai.json"),
   ]) {
     try {

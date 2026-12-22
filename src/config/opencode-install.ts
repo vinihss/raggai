@@ -3,6 +3,7 @@ import * as path from "path";
 import * as os from "os";
 import { spawnSync } from "child_process";
 import { getRaggaiInstallRoot } from "./install-root";
+import { getRaggaiHome } from "./raggai-paths";
 
 export interface OpenCodeGlobalInstall {
   installRoot: string;
@@ -126,6 +127,12 @@ function writeJsoncFile(file: string, data: any): void {
   fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
 }
 
+/** OpenCode global config dir: honors XDG_CONFIG_HOME (matches OpenCode V2 resolution). */
+export function getOpenCodeConfigDir(home = os.homedir()): string {
+  const xdg = process.env.XDG_CONFIG_HOME;
+  return path.resolve(xdg && xdg.trim() ? path.join(xdg, "opencode") : path.join(home, ".config", "opencode"));
+}
+
 function resolveConfigPath(configDir: string): string {
   const jsonc = path.join(configDir, "opencode.jsonc");
   const json = path.join(configDir, "opencode.json");
@@ -156,7 +163,7 @@ function tryOpencodeMcpAdd(installRoot: string, configDir: string, home: string,
   try {
     const r = spawnSync("opencode", cmd, {
       encoding: "utf-8",
-      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), OPENCODE_CONFIG_DIR: configDir },
+      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.dirname(configDir), OPENCODE_CONFIG_DIR: configDir },
       timeout: 15000,
     });
     return r.status === 0;
@@ -201,7 +208,7 @@ function mergeMcpConfig(configPath: string, installRoot: string): "created" | "u
 export function installGlobalOpenCode(options: OpenCodeGlobalInstallOptions = {}): OpenCodeGlobalInstall {
   const home = options.home ?? os.homedir();
   const installRoot = path.resolve(options.installRoot ?? getRaggaiInstallRoot());
-  const configDir = path.resolve(options.configDir ?? path.join(home, ".config", "opencode"));
+  const configDir = path.resolve(options.configDir ?? getOpenCodeConfigDir(home));
 
   const mcpServerPath = path.join(installRoot, "src", "mcp.ts");
   const skillSource = path.join(installRoot, "skills", "rag-memory", "SKILL.md");
@@ -253,18 +260,21 @@ export function installGlobalOpenCode(options: OpenCodeGlobalInstallOptions = {}
     // missing is fine
   }
 
-  // 4) Remove legacy marker ~/.opencode/plugin/raggai.json
+  // 4) Remove legacy marker ~/.opencode/plugin/raggai.json — only for a real install or
+  //    an explicitly overridden home, never when XDG_CONFIG_HOME isolates the test.
+  const allowDotOpenCodeCleanup = options.home !== undefined || (options.configDir === undefined && !process.env.XDG_CONFIG_HOME);
   const legacyMarker = path.join(home, ".opencode", "plugin", "raggai.json");
   let legacyMarkerRemoved = false;
   try {
-    if (fs.existsSync(legacyMarker)) {
+    if (allowDotOpenCodeCleanup && fs.existsSync(legacyMarker)) {
       fs.unlinkSync(legacyMarker);
       legacyMarkerRemoved = true;
     }
   } catch { /* ignore */ }
 
-  // 5) New marker of install root at ~/.config/raggai/install.json
-  const markerFile = path.join(home, ".config", "raggai", "install.json");
+  // 5) New marker of install root at <RAGGAI_HOME>/install.json
+  const markerDir = options.home ? path.join(home, ".config", "raggai") : getRaggaiHome();
+  const markerFile = path.join(markerDir, "install.json");
   fs.mkdirSync(path.dirname(markerFile), { recursive: true });
   fs.writeFileSync(
     markerFile,
@@ -285,7 +295,7 @@ export function installGlobalOpenCode(options: OpenCodeGlobalInstallOptions = {}
   const legacySkill = path.join(home, ".opencode", "skills", "rag-memory.md");
   let legacySkillRemoved = false;
   let legacySkillKept = false;
-  if (fs.existsSync(legacySkill)) {
+  if (allowDotOpenCodeCleanup && fs.existsSync(legacySkill)) {
     if (sameFileContent(legacySkill, skillSource)) {
       fs.unlinkSync(legacySkill);
       legacySkillRemoved = true;

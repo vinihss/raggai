@@ -40,8 +40,7 @@ bun install.ts
 bun test_graph_extraction.ts
 ```
 
-- `bun install.ts`: prepares `data/`, installs dependencies, builds the plugin bundle and links the CLI onto your user PATH (`~/.local/bin/raggai` → `bin/raggai`; override with `RAGGAI_BIN_DIR` or `XDG_BIN_HOME`; `--no-path` to skip, `--force` to replace a foreign `raggai` file; warns when the bin dir is not on `PATH`). Works from any cwd afterwards.
-- `bun run build:plugin`: rebuild the plugin bundle after `src/` changes (native/heavy deps such as `@xenova/transformers`, `sharp`, `onnxruntime-node`, `@lancedb/lancedb` remain external and resolve from `node_modules`).
+- `bun install.ts`: installs dependencies, links the CLI onto your user PATH (`~/.local/bin/raggai` → `bin/raggai`; override with `RAGGAI_BIN_DIR` or `XDG_BIN_HOME`; `--no-path` to skip, `--force` to replace a foreign `raggai` file; warns when the bin dir is not on `PATH`), and registers the MCP server + skill globally in OpenCode (`--no-opencode` to skip; honors `XDG_CONFIG_HOME` and `RAGGAI_HOME`). Works from any cwd afterwards; no build step is needed because Bun runs TypeScript directly.
 - Curating agent memory? Read [`docs/knowledge-base-playbook.md`](docs/knowledge-base-playbook.md) — note structure that feeds the graph, domain strategy, hygiene, a 15-minute weekly review, and what belongs in the KB vs. git.
 
 ### OpenCode (MCP) registration

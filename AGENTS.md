@@ -1,13 +1,12 @@
 # raggai — Hybrid Local RAG for Agents (OpenCode)
 
-Repo: Bun + TypeScript. MCP stdio server entrypoint: `src/mcp.ts` (run as `bun run <abs>/src/mcp.ts`; stdout reserved for JSON-RPC, logs to stderr). Legacy plugin bundle (`dist/index.js` / `src/index.ts`) may still exist in this checkout until final integration cleanup, but it is not the active integration path.
+Repo: Bun + TypeScript. MCP stdio server entrypoint: `src/mcp.ts` (run as `bun run <abs>/src/mcp.ts`; stdout reserved for JSON-RPC, logs to stderr).
 
 ## Knowledge base playbook
 - `docs/knowledge-base-playbook.md` — how to build and maintain a lean KB with this tool: what belongs in memory vs. git, note structure that feeds the graph (predicates, confidence), domain strategy, periodic hygiene (`raggai graph`), note templates (decision/invariant/gotcha/runbook) and a 15-minute weekly review checklist. Read this before curating notes or advising on memory usage — the agent's memory is only as good as the notes behind it.
 
-## Setup & rebuild
-- `bun install.ts` — Creates `data/`, runs `bun install`, (re)builds the plugin bundle when present, and links `raggai` onto the user PATH (`~/.local/bin` → `bin/raggai`; `RAGGAI_BIN_DIR`/`XDG_BIN_HOME` override; `--no-path`/`--force` flags).
-- `bun run build:plugin` — Rebuilds the legacy plugin bundle after `src/` changes when that bundle is still in use (native/heavy deps such as `@xenova/transformers`, `sharp`, `onnxruntime-node`, `@lancedb/lancedb` remain external and resolve from `node_modules`).
+## Setup
+- `bun install.ts` — Runs `bun install`, links `raggai` onto the user PATH (`~/.local/bin` → `bin/raggai`; `RAGGAI_BIN_DIR`/`XDG_BIN_HOME` override; `--no-path`/`--force`), and registers the MCP server + skill globally (`--no-opencode`; honors `XDG_CONFIG_HOME`/`RAGGAI_HOME`). No build step: Bun runs `src/mcp.ts` and `src/cli/index.ts` directly.
 
 ## OpenCode MCP registration (v2)
 - `raggai opencode install` — global registration (MCP server + skill), no prompt content copied.
