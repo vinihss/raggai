@@ -3,29 +3,55 @@ import * as path from "path";
 import * as os from "os";
 import { bootstrapDefaults, ensureDomain, saveProjectConfig, slugifyDomainName } from "../../config/raggai-paths";
 import { getRaggaiInstallRoot, resolveRaggaiAsset } from "../../config/install-root";
+import { buildMcpServerEntry, mergeMcpConfig, parseJsonc } from "../../config/opencode-install";
 
-function hasGlobalOpenCodeInstall() {
-  const home = os.homedir();
-  const checks = [
-    path.join(home, ".config", "opencode", "skills", "rag-memory.md"),
-    path.join(home, ".config", "opencode", "plugins", "opencode-hybrid-rag"),
-    path.join(home, ".opencode", "skills", "rag-memory.md"),
+function hasGlobalOpenCodeInstall(home = os.homedir()) {
+  // New marker or a config that already registers the MCP server.
+  const marker = path.join(home, ".config", "raggai", "install.json");
+  if (fs.existsSync(marker)) return true;
+  const configJsonc = path.join(home, ".config", "opencode", "opencode.jsonc");
+  const configJson = path.join(home, ".config", "opencode", "opencode.json");
+  for (const p of [configJsonc, configJson]) {
+    if (!fs.existsSync(p)) continue;
+    try {
+      const cfg = parseJsonc(fs.readFileSync(p, "utf-8"));
+      if (cfg?.mcp?.servers?.raggai) return true;
+    } catch { /* ignore */ }
+  }
+  // Legacy markers
+  const legacy = [
     path.join(home, ".opencode", "plugin", "raggai.json"),
+    path.join(home, ".config", "opencode", "plugins", "opencode-hybrid-rag"),
   ];
-  return checks.some((p) => fs.existsSync(p));
+  return legacy.some((p) => fs.existsSync(p));
 }
 
-function globalInstallRootFromMarker(): string | null {
-  try {
-    const marker = path.join(os.homedir(), ".opencode", "plugin", "raggai.json");
-    if (!fs.existsSync(marker)) return null;
-    const ref = JSON.parse(fs.readFileSync(marker, "utf-8"));
-    const root = ref.install_root || (ref.module_path ? path.dirname(path.dirname(ref.module_path)) : null);
-    if (root && fs.existsSync(path.join(root, "package.json"))) return root;
-    return null;
-  } catch {
-    return null;
+function globalInstallRootFromMarker(home = os.homedir()): string | null {
+  for (const marker of [
+    path.join(home, ".config", "raggai", "install.json"),
+    path.join(home, ".opencode", "plugin", "raggai.json"),
+  ]) {
+    try {
+      if (!fs.existsSync(marker)) continue;
+      const ref = JSON.parse(fs.readFileSync(marker, "utf-8"));
+      const root = ref.install_root || (ref.module_path ? path.dirname(path.dirname(ref.module_path)) : null);
+      if (root && fs.existsSync(path.join(root, "package.json"))) return root;
+    } catch { /* ignore */ }
   }
+  return null;
+}
+
+function readJsoncSafe(file: string): any {
+  if (!fs.existsSync(file)) return {};
+  const raw = fs.readFileSync(file, "utf-8");
+  if (!raw.trim()) return {};
+  try { return parseJsonc(raw); }
+  catch { return {}; }
+}
+
+function writeJson(file: string, data: any): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
 }
 
 export async function initCommand(sub: string | undefined, rest: string[]) {
@@ -42,49 +68,74 @@ export async function initCommand(sub: string | undefined, rest: string[]) {
 
   const global = hasGlobalOpenCodeInstall();
   const installRoot = globalInstallRootFromMarker() ?? getRaggaiInstallRoot();
-  const installSkill = resolveRaggaiAsset("rag-memory.md");
-
-  if (!global) console.log("Global installation not detected: configuring project-local skill fallback.");
-  else console.log("Global installation detected: plugin and skill come from the global install.");
+  const installSkill = resolveRaggaiAsset("skills", "rag-memory", "SKILL.md");
 
   const opencodeJsonPath = path.join(cwd, "opencode.json");
-  let opencodeCfg: any = {};
-  if (fs.existsSync(opencodeJsonPath)) { try { opencodeCfg = JSON.parse(fs.readFileSync(opencodeJsonPath, "utf-8")); } catch {} }
+  const opencodeJsoncPath = path.join(cwd, "opencode.jsonc");
+  const configPath = fs.existsSync(opencodeJsoncPath) ? opencodeJsoncPath : opencodeJsonPath;
+  let opencodeCfg: any = readJsoncSafe(configPath);
+  if (!opencodeCfg || typeof opencodeCfg !== "object" || Array.isArray(opencodeCfg)) opencodeCfg = {};
 
-  // OpenCode V2: `plugins` entries must be package *directories* (a path to a
-  // single file is skipped). Point at the install root, not dist/index.js.
-  opencodeCfg.plugins = Array.isArray(opencodeCfg.plugins) ? opencodeCfg.plugins : [];
-  // Drop legacy entries that pointed at the bundle file itself.
-  const legacyBundlePath = path.join(installRoot, "dist", "index.js");
-  opencodeCfg.plugins = opencodeCfg.plugins.filter((p: string) => p !== legacyBundlePath);
-  if (fs.existsSync(path.join(installRoot, "package.json")) && !opencodeCfg.plugins.includes(installRoot)) {
-    opencodeCfg.plugins.unshift(installRoot);
+  // Do NOT inject a plugins entry pointing at the install root (old V2 plugin model).
+  // Remove legacy plugin entries that pointed at this install or its dist bundle.
+  if (Array.isArray(opencodeCfg.plugins)) {
+    const legacyBundle = path.join(installRoot, "dist", "index.js");
+    opencodeCfg.plugins = opencodeCfg.plugins.filter((p: string) => p !== legacyBundle && p !== installRoot);
+    if (opencodeCfg.plugins.length === 0) delete opencodeCfg.plugins;
   }
 
-  // Skills: a directory or URL per entry — never a bare markdown file path.
-  // With the global install, ~/.config/opencode/skills is auto-discovered and no
-  // project entry is needed; otherwise install the skill project-locally where
-  // OpenCode auto-discovers it (.opencode/skills/<name>.md).
+  // Skills: never a bare markdown file path. Global install auto-discovers the skill;
+  // otherwise install project-locally under .opencode/skills/rag-memory/SKILL.md.
   let skillMode = "global (auto-discovered)";
-  if (!global && fs.existsSync(installSkill)) {
-    const projectSkillsDir = path.join(cwd, ".opencode", "skills");
-    fs.mkdirSync(projectSkillsDir, { recursive: true });
-    fs.copyFileSync(installSkill, path.join(projectSkillsDir, "rag-memory.md"));
-    skillMode = ".opencode/skills/rag-memory.md (project-local copy)";
+  if (!global) {
+    if (fs.existsSync(installSkill)) {
+      const projectSkillDest = path.join(cwd, ".opencode", "skills", "rag-memory", "SKILL.md");
+      fs.mkdirSync(path.dirname(projectSkillDest), { recursive: true });
+      fs.copyFileSync(installSkill, projectSkillDest);
+      skillMode = ".opencode/skills/rag-memory/SKILL.md (project-local copy)";
+    } else {
+      skillMode = "missing (skill source not found)";
+    }
   }
   // Remove invalid legacy file-path skills entries pointing at rag-memory.md.
   if (Array.isArray(opencodeCfg.skills)) {
-    opencodeCfg.skills = opencodeCfg.skills.filter((p: string) => !String(p).endsWith("rag-memory.md"));
+    opencodeCfg.skills = opencodeCfg.skills.filter((p: string) => !String(p).endsWith("rag-memory.md") && !String(p).endsWith("rag-memory/SKILL.md"));
     if (opencodeCfg.skills.length === 0) delete opencodeCfg.skills;
   }
 
-  opencodeCfg.raggai = { domain, include: [domain, "global"] };
-  fs.writeFileSync(opencodeJsonPath, JSON.stringify(opencodeCfg, null, 2));
+  // If no global install, register the MCP server in the project opencode.json (JSONC-safe merge).
+  let mcpMode = "global (already registered)";
+  if (!global) {
+    try {
+      const action = mergeMcpConfig(configPath, installRoot);
+      mcpMode = `project ${path.basename(configPath)} (${action})`;
+      // mergeMcpConfig wrote the file; reload so we can still attach raggai metadata below.
+      opencodeCfg = readJsoncSafe(configPath);
+      if (!opencodeCfg || typeof opencodeCfg !== "object" || Array.isArray(opencodeCfg)) opencodeCfg = {};
+    } catch {
+      // Fallback: set the entry directly in-memory and write below.
+      if (!opencodeCfg.mcp || typeof opencodeCfg.mcp !== "object") opencodeCfg.mcp = {};
+      if (!opencodeCfg.mcp.servers || typeof opencodeCfg.mcp.servers !== "object") opencodeCfg.mcp.servers = {};
+      opencodeCfg.mcp.servers.raggai = buildMcpServerEntry(installRoot);
+      mcpMode = `project ${path.basename(configPath)} (inline)`;
+    }
+  } else {
+    // Ensure no stale project-level plugin config remains; we don't touch mcp here.
+  }
+
+  const desiredRaggai = { domain, include: [domain, "global"] };
+  const before = JSON.stringify(opencodeCfg);
+  opencodeCfg.raggai = desiredRaggai;
+  const changed = JSON.stringify(opencodeCfg) !== before || !fs.existsSync(configPath);
+  if (changed) writeJson(configPath, opencodeCfg);
+
+  if (!global) console.log("Global installation not detected: configured project-local MCP + skill fallback.");
+  else console.log("Global installation detected: MCP server and skill come from the global install.");
 
   console.log(`✓ Project configured for OpenCode`);
   console.log(`  Domain: ${domain}`);
   console.log(`  Config: ${path.join(cwd, ".raggai/config.toml")}`);
-  console.log(`  Plugin: ${installRoot}`);
+  console.log(`  MCP: ${mcpMode}`);
   console.log(`  Skill: ${skillMode}`);
-  console.log(`  opencode.json updated`);
+  console.log(`  ${path.basename(configPath)} updated`);
 }
