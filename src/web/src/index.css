@@ -1,3 +1,27 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Custom properties for shadcn/ui */
+:root {
+  --background: 0 0% 100%;
+  --foreground: 222.2 84% 4.9%;
+  --card: 0 0% 100%;
+  --card-foreground: 222.2 84% 4.9%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222.2 84% 4.9%;
+  --primary: 222.2 47.4% 11.2%;
+  --primary-foreground: 222.2 47.4% 11.2%;
+  --secondary: 210 40% 98%;
+  --secondary-foreground: 210 40% 9.8%;
+  --muted: 215 20.2% 65.1%;
+  --muted-foreground: 215 20.2% 56.9%;
+  --accent: 210 40% 98%;
+  --accent-foreground: 210 40% 9.8%;
+  --destructive: 0 84.6% 60.2%;
+  --destructive-foreground: 0 0% 98%;
+  --border: 215 20.1% 64.9%;
+  --input: 215 20.2% 65.1%;
+  --ring: 215 17% 97.4%;
+  --radius: 0.5rem;
+}

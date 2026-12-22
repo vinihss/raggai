@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { Card } from '@/components/shadcn/card'
 
 const KNOWN_TYPES = ['note', 'code', 'general', 'system']
 
@@ -8,36 +9,40 @@ export const RecordsPage: React.FC<{ activeDomain: string }> = ({ activeDomain }
   const [error, setError] = useState('')
   const [offset, setOffset] = useState(0)
   const [limit, setLimit] = useState(50)
-  const [typeDraft, setTypeDraft] = useState('')
-  const [qDraft, setQDraft] = useState('')
+  const [type, setType] = useState<string>('')
+  const [q, setQ] = useState<string>('')
+
   const [appliedType, setAppliedType] = useState('')
   const [appliedQ, setAppliedQ] = useState('')
 
-  const load = async (off = 0, lim = limit, type = appliedType, q = appliedQ) => {
+  const load = async (off = 0, lim = limit, typeApplied = appliedType, qApplied = appliedQ) => {
     setLoading(true); setError('')
     try {
       const params = new URLSearchParams({ domain: activeDomain, limit: String(lim), offset: String(off) })
-      if (type) params.set('type', type)
-      if (q) params.set('q', q)
+      if (typeApplied) params.set('type', typeApplied)
+      if (qApplied) params.set('q', qApplied)
       const res = await fetch(`/api/records?${params}`)
       const j = await res.json()
       if (!res.ok) throw new Error(j.error || 'error')
       setData(j)
       setOffset(j.offset ?? off)
       setLimit(j.limit ?? lim)
-      setAppliedType(j.filter?.type ?? type)
-      setAppliedQ(j.filter?.q ?? q)
+      setAppliedType(j.filter?.type ?? typeApplied)
+      setAppliedQ(j.filter?.q ?? qApplied)
     } catch (e: any) { setError(e.message) }
     finally { setLoading(false) }
   }
+
+  const applyFilters = () => { setOffset(0); load(0, limit, type, q) }
+  const clearFilters = () => { setType(''); setQ(''); setOffset(0); load(0, limit, '', '') }
+  const hasFilters = !!type || !!q
+
   useEffect(() => {
-    setOffset(0); setTypeDraft(''); setQDraft(''); setAppliedType(''); setAppliedQ('')
+    setOffset(0); setType(''); setQ(''); setAppliedType(''); setAppliedQ('')
     load(0, limit, '', '')
   }, [activeDomain])
 
-  const applyFilters = () => { setOffset(0); load(0, limit, typeDraft, qDraft) }
-  const clearFilters = () => { setTypeDraft(''); setQDraft(''); setOffset(0); load(0, limit, '', '') }
-  const hasFilters = !!appliedType || !!appliedQ
+  ;(async () => await load(0, limit, '', ''))()
 
   const rowCount = data.records?.length || 0
   const total = typeof data.total === 'number' ? data.total : null
@@ -47,52 +52,62 @@ export const RecordsPage: React.FC<{ activeDomain: string }> = ({ activeDomain }
   const totalPages = total != null && total > 0 ? Math.ceil(total / limit) : null
 
   return (
-    <section className="space-y-4">
-      <div className="flex items-center justify-between flex-wrap gap-2">
-        <h2 className="text-xl font-bold">Records (Vector Store) • {activeDomain}</h2>
-        <div className="flex items-center gap-2 text-sm">
-          <label>Per page:
-            <select className="ml-1 border rounded px-2 py-1" value={limit} onChange={e=>{ const l=parseInt(e.target.value); setLimit(l); setOffset(0); load(0,l,appliedType,appliedQ); }}>
-              {[25,50,100,200].map(n => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>
-          <button onClick={() => load(offset, limit, appliedType, appliedQ)} className="px-3 py-1 bg-gray-200 rounded">Refresh</button>
-        </div>
-      </div>
+    <Card className="p-4">
+      <h2 className="text-xl font-bold mb-4">Records (Vector Store) • {activeDomain}</h2>
 
-      <div className="bg-white p-3 rounded border flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-gray-500 text-xs uppercase tracking-wide">Filters</span>
-        <select className="border rounded px-2 py-1" value={typeDraft} onChange={e=>setTypeDraft(e.target.value)} aria-label="Record type">
-          <option value="">All types</option>
-          {KNOWN_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+      {/* Filters */}
+      <div className="flex flex-col sm:flex-row gap-2 mb-4">
+        <label className="text-sm text-gray-500 uppercase tracking-wider">Per page</label>
+        <select
+          className="ml-1 border rounded px-2 py-1"
+          value={limit}
+          onChange={e=>{ const l=parseInt(e.target.value); setLimit(l); setOffset(0); load(0,l,type,q); }}
+        >
+          {[25,50,100,200].map(n => <option key={n} value={n}>{n}</option>)}
         </select>
-        <input
-          value={qDraft}
-          onChange={e=>setQDraft(e.target.value)}
-          onKeyDown={e=>{ if (e.key === 'Enter') applyFilters() }}
-          placeholder="Text contains..."
-          className="border rounded px-2 py-1 flex-1 min-w-[180px]"
-          aria-label="Text filter"
-        />
-        <button onClick={applyFilters} className="px-3 py-1 bg-blue-600 text-white rounded">Apply</button>
-        {hasFilters && <button onClick={clearFilters} className="px-3 py-1 border rounded text-gray-600">Clear</button>}
-        {hasFilters && (
-          <span className="text-xs text-gray-500">
-            Active: {appliedType ? `type=${appliedType}` : ''}{appliedType && appliedQ ? ' ' : ''}{appliedQ ? `q="${appliedQ}"` : ''}
-          </span>
-        )}
+
+        <button onClick={() => load(offset, limit, type, q)} className="px-3 py-1 bg-gray-200 rounded">Refresh</button>
+
+        <div className="flex items-center gap-2 mt-2">
+          <label className="text-sm text-gray-500 uppercase tracking-wider">Type</label>
+          <select
+            className="border rounded px-2 py-1 ml-1"
+            value={type}
+            onChange={e=>setType(e.target.value)}
+            aria-label="Record type"
+          >
+            <option value="">All types</option>
+            {KNOWN_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+          </select>
+
+          <input
+            value={q}
+            onChange={e=>setQ(e.target.value)}
+            onKeyDown={e=>{ if (e.key === 'Enter') applyFilters() }}
+            placeholder="Text contains..."
+            className="border rounded px-2 py-1 flex-1 min-w-[180px]"
+            aria-label="Text filter"
+          />
+          <button onClick={applyFilters} className="px-3 bg-blue-600 text-white rounded">Apply</button>
+          {hasFilters && <button onClick={clearFilters} className="px-3 border rounded text-gray-600">Clear</button>}
+          {hasFilters && <span className="text-xs text-gray-500 ml-2">
+            Active: {type ? `type=${type}` : ''}{type && q ? ' ' : ''}{q ? `q="${q}"` : ''}
+          </span>}
+        </div>
       </div>
 
       {loading && <p>Loading...</p>}
-      {error && <p className="text-red-600 text-sm">{error}</p>}
-      <div className="bg-white p-4 rounded border overflow-auto">
-        <div className="text-sm text-gray-600 mb-2 flex items-center justify-between flex-wrap gap-2">
+      {error && <p className="mt-2 text-red-600 text-sm">{error}</p>}
+
+      <Card className="mt-4 p-4">
+        <div className="text-sm text-gray-600 mb-2">
           <span>Total: {total ?? '—'} • Showing: {rowCount} • Page {page}{totalPages ? ` of ${totalPages}` : ''} {data.error ? `• Error: ${data.error}` : ''}</span>
-          <div className="flex gap-2 items-center">
-            <button disabled={!canPrev} onClick={()=>load(Math.max(0, offset-limit), limit, appliedType, appliedQ)} className="px-2 py-1 border rounded disabled:opacity-40">Previous</button>
-            <button disabled={!canNext} onClick={()=>load(offset+limit, limit, appliedType, appliedQ)} className="px-2 py-1 border rounded disabled:opacity-40">Next</button>
+          <div className="mt-2 flex gap-2 items-center">
+            <button disabled={!canPrev} onClick={()=>load(Math.max(0, offset-limit), limit, type, q)} className="px-2 py-1 border rounded disabled:opacity-40">Previous</button>
+            <button disabled={!canNext} onClick={()=>load(offset+limit, limit, type, q)} className="px-2 py-1 border rounded disabled:opacity-40">Next</button>
           </div>
         </div>
+
         <table className="w-full text-sm border-collapse">
           <thead><tr className="text-left border-b"><th className="p-2">#</th><th className="p-2">Type</th><th className="p-2">Path</th><th className="p-2">Text</th></tr></thead>
           <tbody>
@@ -107,7 +122,9 @@ export const RecordsPage: React.FC<{ activeDomain: string }> = ({ activeDomain }
             {(!data.records || data.records.length===0) && <tr><td colSpan={4} className="p-4 text-gray-500">No records found{hasFilters ? ' for the active filters.' : ' in this domain.'}</td></tr>}
           </tbody>
         </table>
-      </div>
-    </section>
+      </Card>
+    </Card>
   )
 }
+
+export default RecordsPage

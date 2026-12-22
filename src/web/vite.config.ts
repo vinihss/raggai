@@ -10,5 +10,10 @@ export default defineConfig({
     proxy: {
       '/api': apiTarget
     }
+  },
+  resolve: {
+    alias: {
+      '@': './src'
+    }
   }
 })
