@@ -96,9 +96,31 @@ export class HybridOrchestrator implements RagOperationsPort {
       return { key: `${this.domain}::${h.meta?.path || ""}::${(h.meta?.text||h.id).slice(0,120)}`, score, payload: { ...payload, _source: "vector" } };
     });
 
+    // --- Lexical keyword search ---
+    // Extract keywords from query and score vector hits by term overlap.
+    // This provides term-level retrieval complementary to semantic embedding search.
     const kws = (keywords && keywords.length ? keywords : extractKeywords(query, 4));
+    const lexicalRank: Array<{ key: string; score: number; payload: any }> = [];
+    // Build a simple inverted index from keywords to hit keys for this query
+    const kwSet = new Set(kws.map(w => w.toLowerCase()));
+    for (const v of vectorRank) {
+      const hay = `${v.payload.path || ""} ${v.payload.text || ""}`.toLowerCase();
+      const matches = [...kwSet].filter(k => hay.includes(k)).length;
+      if (matches > 0) {
+        // Score: base from vector + boost for keyword matches
+        const kwBoost = Math.min(0.3, matches * 0.07);
+        lexicalRank.push({ key: v.key, score: v.score + kwBoost, payload: { ...v.payload, _source: "lexical" } });
+      }
+    }
+    // Also add any keyword matches that didn't make the top vector list (if any chunks have high keyword density)
+    // Sort by score descending
+    lexicalRank.sort((a, b) => b.score - a.score);
+    // Keep only top few for RRF
+    const lexicalFinal = lexicalRank.slice(0, 4);
+
+    const kws2 = (keywords && keywords.length ? keywords : extractKeywords(query, 4));
     const graph: string[] = [];
-    for (const kw of kws) {
+    for (const kw of kws2) {
       for (const line of this.graphPort.searchConnections(kw)) graph.push(`[${this.domain}] ${line}`);
     }
     // Light graph->vector boost: if a graph hit mentions a path/name present in vector hits, bump via RRF second list
@@ -111,9 +133,9 @@ export class HybridOrchestrator implements RagOperationsPort {
       if (match) graphRank.push({ key: match.key, score: 0.5, payload: { ...match.payload, _source: "graph" } });
     }
 
-    const fused = rrfFuse([vectorRank, graphRank], { limit: 6 });
+    const fused = rrfFuse([vectorRank, graphRank, lexicalFinal], { limit: 6 });
     const vector: HybridHit[] = fused.length
-      ? fused.map(f => ({ ...(f.payload as HybridHit), sources: f.sources.filter(s=>s!=="list0"&&s!=="list1") }))
+      ? fused.map(f => ({ ...(f.payload as HybridHit), sources: f.sources.filter(s=>s!=="list0"&&s!=="list1"&&s!=="list2") }))
       : vectorRank.slice(0, 6).map(v => v.payload as HybridHit);
 
     void t0;

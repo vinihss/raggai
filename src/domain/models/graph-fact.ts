@@ -37,6 +37,29 @@ export interface EnrichedFact {
   sourceHash?: string;
   /** Short human-readable evidence (e.g. the matched line). */
   evidence?: string;
+  /** Type of knowledge fact for lifecycle and categorization. */
+  type:
+    | "fact"
+    | "decision"
+    | "experience"
+    | "solution"
+    | "observation"
+    | "architecture";
+  /** Lifecycle status of the knowledge. */
+  lifecycle: {
+    status: "proposed" | "validated" | "deprecated";
+    createdAt: string;
+    updatedAt: string;
+    validatedAt?: string;
+  };
+  /** Origin of the knowledge. */
+  source: {
+    type: "file" | "manual" | "agent" | "import";
+    path?: string;
+    hash?: string;
+  };
+  /** Additional metadata (extractor-specific, project-specific, etc.). */
+  metadata: Record<string, unknown>;
 }
 
 /** Provenance entry persisted on the edge as a list of evidences. */

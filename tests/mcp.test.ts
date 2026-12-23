@@ -114,15 +114,24 @@ describe("mcp server (stdio JSON-RPC)", () => {
     send({ jsonrpc: "2.0", method: "notifications/initialized", params: {} });
   });
 
-  test("tools/list returns the 5 MCP tools with expected schemas", async () => {
+  test("tools/list returns the 6 MCP tools with expected schemas", async () => {
     send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
     const res = await waitForResponse(2);
     expect(res.error).toBeUndefined();
     const tools = res.result?.tools as any[];
     const names = tools.map((t) => t.name).sort();
-    expect(names).toEqual(["rag_graph_inspect", "rag_ingest", "rag_reset", "rag_save", "rag_search"]);
+    expect(names).toEqual(["rag_context", "rag_graph_inspect", "rag_ingest", "rag_reset", "rag_save", "rag_search"]);
 
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+
+    // rag_context
+    expect(byName.rag_context.inputSchema.type).toBe("object");
+    expect(byName.rag_context.inputSchema.required).toContain("task");
+    expect(byName.rag_context.inputSchema.required).toContain("maxTokens");
+    expect(byName.rag_context.inputSchema.properties.task.type).toBe("string");
+    expect(byName.rag_context.inputSchema.properties.project.type).toBe("string");
+    expect(byName.rag_context.inputSchema.properties.maxTokens.type).toBe("integer");
+    expect(byName.rag_context.inputSchema.properties.include.items.enum).toEqual(["decisions", "architecture", "solutions", "code"]);
 
     // rag_search
     expect(byName.rag_search.inputSchema.type).toBe("object");

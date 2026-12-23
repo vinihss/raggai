@@ -81,6 +81,146 @@ server.registerTool(
 );
 
 // ---------------------------------------------------------------------------
+// rag_context
+// ---------------------------------------------------------------------------
+server.registerTool(
+  "rag_context",
+  {
+    description: "Assembles organized context for a task from the domain knowledge base.",
+    inputSchema: {
+      task: z.string().min(1).describe("Description of the task/context needed"),
+      project: z.string().min(1).optional().describe("Project name (optional, filters by domain)"),
+      maxTokens: z.number().int().positive().describe("Maximum tokens for the context"),
+      include: z.array(z.enum(["decisions", "architecture", "solutions", "code"])).optional().describe("What types to include"),
+    },
+  },
+  async ({ task, project, maxTokens, include }) => {
+    try {
+      const ctx = await runtime.getContext();
+      const domains = project ? [project] : (ctx.overlay?.length ? ctx.overlay : [ctx.activeDomain]);
+      
+      // Run hybrid search for the task
+      const searchResult = await hybridSearch(runtime, {
+        query: task,
+        scope: "all",
+        domains,
+        limit: 8,
+      });
+      
+      // Categorize results
+      const decisions: any[] = [];
+      const architecture: any[] = [];
+      const solutions: any[] = [];
+      const code: any[] = [];
+      let totalTokens = 0;
+      
+      // Process vector results
+      for (const hit of searchResult.vector || []) {
+        const path = hit.path || "";
+        const type = hit.type || "general";
+        
+        // Estimate tokens (rough: 4 chars per token)
+        const tokenEst = Math.max(1, Math.ceil(hit.text.length / 4));
+        totalTokens += tokenEst;
+        
+        if (totalTokens > (maxTokens || 9999)) break;
+        
+        // Categorize based on path and type
+        const lowerPath = path.toLowerCase();
+        if (include && !include.includes("code") && type === "code") continue;
+        if (include && !include.includes("decisions") && lowerPath.includes("decision")) {
+          decisions.push(hit);
+          continue;
+        }
+        if (include && !include.includes("architecture") && (lowerPath.includes("arch") || lowerPath.includes("layer"))) {
+          architecture.push(hit);
+          continue;
+        }
+        if (include && !include.includes("solutions") && lowerPath.includes("solution")) {
+          solutions.push(hit);
+          continue;
+        }
+        if (include && !include.includes("code") && type === "code") {
+          code.push(hit);
+          continue;
+        }
+        // Default: add to appropriate category
+        if (type === "code" || path.endsWith(".ts") || path.endsWith(".js")) {
+          code.push(hit);
+        } else if (lowerPath.includes("decision")) {
+          decisions.push(hit);
+        } else if (lowerPath.includes("arch")) {
+          architecture.push(hit);
+        } else {
+          solutions.push(hit);
+        }
+      }
+      
+      // Build context string from selected results
+      const contextLines: string[] = [];
+      const addResult = (hit: any, category: string) => {
+        const tokenEst = Math.max(1, Math.ceil(hit.text.length / 4));
+        if (totalTokens + tokenEst > (maxTokens || 9999)) return;
+        totalTokens += tokenEst;
+        contextLines.push(`# ${category}`);
+        contextLines.push(`**Path**: ${hit.path || "unknown"}`);
+        contextLines.push(`**Score**: ${typeof hit.score === "number" ? hit.score.toFixed(4) : "N/A"}`);
+        contextLines.push(`**Text**: ${hit.text.substring(0, 300)}${hit.text.length > 300 ? "..." : ""}`);
+        contextLines.push("");
+      };
+      
+      if (decisions.length > 0) {
+        addResult(decisions[0], "Decisions");
+        for (let i = 1; i < Math.min(decisions.length, 3); i++) {
+          addResult(decisions[i], "Decisions (additional)");
+        }
+      }
+      if (architecture.length > 0) {
+        addResult(architecture[0], "Architecture");
+        for (let i = 1; i < Math.min(architecture.length, 3); i++) {
+          addResult(architecture[i], "Architecture (additional)");
+        }
+      }
+      if (solutions.length > 0) {
+        addResult(solutions[0], "Solutions");
+        for (let i = 1; i < Math.min(solutions.length, 3); i++) {
+          addResult(solutions[i], "Solutions (additional)");
+        }
+      }
+      if (code.length > 0) {
+        addResult(code[0], "Code");
+        for (let i = 1; i < Math.min(code.length, 3); i++) {
+          addResult(code[i], "Code (additional)");
+        }
+      }
+      
+      const context = contextLines.join("\n");
+      
+      return textResult({
+        task,
+        project: project || ctx.activeDomain || "global",
+        context,
+        sources: (searchResult.vector || []).map((h: any) => ({
+          path: h.path,
+          score: h.score,
+        })),
+        decisions: decisions.slice(0, 3),
+        architecture: architecture.slice(0, 3),
+        solutions: solutions.slice(0, 3),
+        code: code.slice(0, 3),
+        tokenUsage: {
+          estimated: totalTokens,
+          limit: maxTokens,
+        },
+        timing_ms: searchResult.timingMs,
+      });
+    } catch (err) {
+      return errResult("rag_context", err);
+    }
+  },
+);
+
+// ---------------------------------------------------------------------------
 // rag_save
 // ---------------------------------------------------------------------------
 server.registerTool(
